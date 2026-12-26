@@ -360,6 +360,14 @@ class LeanKanbanController extends BaseController
         }
         $tagNames = $tagResult['names'];
 
+        $dateResult = $this->readCardDates();
+        $metaResult = $this->readCardMetaValues($projectId, 'create');
+        $cardErrors = array_merge($dateResult['errors'], $metaResult['errors']);
+        if (! empty($cardErrors)) {
+            $this->failValidation($cardErrors);
+            return;
+        }
+
         try {
             $allowed = $this->helper->projectRole->canCreateTaskInColumn($projectId, $columnId);
         } catch (\Throwable $e) {
@@ -381,6 +389,8 @@ class LeanKanbanController extends BaseController
                 'description' => $description,
                 'color_id' => $colorId,
                 'tags' => $tagNames,
+                'date_started' => $dateResult['date_started'],
+                'date_due' => $dateResult['date_due'],
             ]);
         } catch (\Throwable $e) {
             $this->logFailure('createParent', $e);
@@ -393,10 +403,18 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        if (! $this->leanKanbanModel->saveCardMetaValues($taskId, $metaResult['values'])) {
+            $this->rollbackFreshTask($taskId);
+            $this->fail(t('Failed to save card custom fields. Please try again.'), 500);
+            return;
+        }
+
         $this->respondJson([
             'ok' => true,
             'task_id' => $taskId,
             'tags' => $tagNames,
+            'date_started' => $dateResult['date_started'],
+            'date_due' => $dateResult['date_due'],
             'message' => t('Parent card created'),
         ]);
     }
@@ -455,6 +473,14 @@ class LeanKanbanController extends BaseController
         }
         $tagNames = $tagResult['names'];
 
+        $dateResult = $this->readCardDates();
+        $metaResult = $this->readCardMetaValues($projectId, 'create');
+        $cardErrors = array_merge($dateResult['errors'], $metaResult['errors']);
+        if (! empty($cardErrors)) {
+            $this->failValidation($cardErrors);
+            return;
+        }
+
         // The child inherits the parent's current lane and column.
         $columnId = (int) $parent['column_id'];
         $swimlaneId = (int) $parent['swimlane_id'];
@@ -491,6 +517,8 @@ class LeanKanbanController extends BaseController
                 'description' => $description,
                 'color_id' => $colorId,
                 'tags' => $tagNames,
+                'date_started' => $dateResult['date_started'],
+                'date_due' => $dateResult['date_due'],
             ]);
         } catch (\Throwable $e) {
             $this->logFailure('createChild', $e);
@@ -503,10 +531,16 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        if (! $this->leanKanbanModel->saveCardMetaValues($childId, $metaResult['values'])) {
+            $this->rollbackFreshTask($childId);
+            $this->fail(t('Failed to save card custom fields. Please try again.'), 500);
+            return;
+        }
+
         // Link insertion failure must roll back the child task (no orphan task).
         $linkId = $this->leanKanbanModel->createLink($projectId, $parentTaskId, $childId);
         if ($linkId === false) {
-            $this->rollbackChildTask($childId);
+            $this->rollbackFreshTask($childId);
             $this->fail(t('Failed to link the child card. Creation was rolled back; please try again.'), 500);
             return;
         }
@@ -516,6 +550,8 @@ class LeanKanbanController extends BaseController
             'task_id' => $childId,
             'parent_task_id' => $parentTaskId,
             'tags' => $tagNames,
+            'date_started' => $dateResult['date_started'],
+            'date_due' => $dateResult['date_due'],
             'message' => t('Child card created'),
         ]);
     }
@@ -574,6 +610,14 @@ class LeanKanbanController extends BaseController
         }
         $tagNames = $tagResult['names'];
 
+        $dateResult = $this->readCardDates();
+        $metaResult = $this->readCardMetaValues($projectId, 'update');
+        $cardErrors = array_merge($dateResult['errors'], $metaResult['errors']);
+        if (! empty($cardErrors)) {
+            $this->failValidation($cardErrors);
+            return;
+        }
+
         try {
             $allowed = $this->helper->projectRole->canUpdateTask($task);
         } catch (\Throwable $e) {
@@ -587,14 +631,21 @@ class LeanKanbanController extends BaseController
         }
 
         try {
-            $updated = $this->taskModificationModel->update([
+            $cardUpdate = [
                 'id' => $taskId,
                 'project_id' => $projectId,
                 'title' => $title,
                 'description' => $description,
                 'color_id' => $colorId,
                 'tags' => $tagNames,
-            ]);
+            ];
+            if ($dateResult['provided_started']) {
+                $cardUpdate['date_started'] = $dateResult['date_started'];
+            }
+            if ($dateResult['provided_due']) {
+                $cardUpdate['date_due'] = $dateResult['date_due'];
+            }
+            $updated = $this->taskModificationModel->update($cardUpdate);
         } catch (\Throwable $e) {
             $this->logFailure('updateCard', $e);
             $updated = false;
@@ -605,11 +656,18 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        if (! $this->leanKanbanModel->saveCardMetaValues($taskId, $metaResult['values'])) {
+            $this->fail(t('Failed to save card custom fields. Please try again.'), 500);
+            return;
+        }
+
         $this->respondJson([
             'ok' => true,
             'task_id' => $taskId,
             'card_kind' => $kind,
             'tags' => $tagNames,
+            'date_started' => $dateResult['provided_started'] ? $dateResult['date_started'] : (int) ($task['date_started'] ?? 0),
+            'date_due' => $dateResult['provided_due'] ? $dateResult['date_due'] : (int) ($task['date_due'] ?? 0),
             'message' => e('Updated card "%s"', $title),
         ]);
     }
@@ -1229,6 +1287,7 @@ class LeanKanbanController extends BaseController
             'csrf_token' => $this->token->getReusableCSRFToken(),
             'urls' => $this->buildUrls($projectId),
             'project_tags' => $this->getProjectTagNames($project),
+            'meta_fields' => $this->leanKanbanModel->getCardMetaFields($projectId),
         ];
     }
 
@@ -1326,6 +1385,257 @@ class LeanKanbanController extends BaseController
         }
 
         return ['names' => $errors === [] ? $clean : [], 'errors' => $errors];
+    }
+
+    /**
+     * Read and validate the optional start/end date-time posted for a card.
+     *
+     * Empty values clear the date. Both Kanboard's configured date formats and
+     * the browser's datetime-local value (YYYY-MM-DDTHH:mm) are accepted; the
+     * stored task columns stay native unix timestamps (date_started/date_due).
+     *
+     * `provided_*` records whether the request carried the field. This lets
+     * updateCard() leave omitted dates untouched for older clients/API calls,
+     * while an explicitly posted empty value still clears the date.
+     *
+     * @return array{date_started:int,date_due:int,provided_started:bool,provided_due:bool,errors:array<string,string[]>}
+     */
+    private function readCardDates(): array
+    {
+        $result = [
+            'date_started' => 0,
+            'date_due' => 0,
+            'provided_started' => false,
+            'provided_due' => false,
+            'errors' => [],
+        ];
+
+        if ($this->request->getRawValue('date_started') !== null) {
+            $result['provided_started'] = true;
+            $dateStarted = trim($this->getString('date_started'));
+            if ($dateStarted !== '') {
+                $timestamp = $this->parseCardDateTime($dateStarted);
+                if ($timestamp === null) {
+                    $result['errors']['date_started'] = [t('Start time is invalid.')];
+                } else {
+                    $result['date_started'] = $timestamp;
+                }
+            }
+        }
+
+        if ($this->request->getRawValue('date_due') !== null) {
+            $result['provided_due'] = true;
+            $dateDue = trim($this->getString('date_due'));
+            if ($dateDue !== '') {
+                $timestamp = $this->parseCardDateTime($dateDue);
+                if ($timestamp === null) {
+                    $result['errors']['date_due'] = [t('End time is invalid.')];
+                } else {
+                    $result['date_due'] = $timestamp;
+                }
+            }
+        }
+
+        if ($result['errors'] === []
+            && $result['date_started'] > 0
+            && $result['date_due'] > 0
+            && $result['date_due'] < $result['date_started']
+        ) {
+            $result['errors']['date_due'] = [t('End time cannot be earlier than start time.')];
+        }
+
+        return $result;
+    }
+
+    /**
+     * Read and validate MetaMagik custom fields posted for a card.
+     *
+     * Field names follow MetaMagik's own convention (metamagikkey_<name>, and
+     * metamagikkey_<name>[] for checkbox groups). Values are saved only for
+     * configured fields of the current project; required fields are enforced.
+     * On update, fields missing entirely from the request are left unchanged
+     * (except checkbox groups, where no checked boxes means an empty value).
+     *
+     * @param  int    $projectId
+     * @param  string $mode      "create" or "update"
+     * @return array{values:array<string,string>,errors:array<string,string[]>}
+     */
+    private function readCardMetaValues(int $projectId, string $mode): array
+    {
+        $result = ['values' => [], 'errors' => []];
+        $fields = $this->leanKanbanModel->getCardMetaFields($projectId);
+        if ($fields === []) {
+            return $result;
+        }
+        $metaSubmitted = $this->request->getRawValue('lk_meta_submitted') !== null;
+
+        foreach ($fields as $field) {
+            $key = (string) ($field['key'] ?? '');
+            if ($key === '') {
+                continue;
+            }
+            $type = (string) ($field['data_type'] ?? 'text');
+            $label = (string) ($field['label'] ?? $key);
+            $inputName = 'metamagikkey_'.$key;
+            $raw = $this->request->getRawValue($inputName);
+            $isCheck = $type === 'check';
+
+            if ($raw === null && $mode === 'update') {
+                // Our dialogs carry lk_meta_submitted, so an absent checkbox
+                // group means "nothing checked" (clear it). Without the marker
+                // the request predates this feature: leave the field untouched.
+                if (! $isCheck || ! $metaSubmitted) {
+                    continue;
+                }
+            }
+            if ($raw === null) {
+                $raw = $isCheck ? [] : '';
+            }
+
+            $errorKey = $isCheck ? $inputName.'[]' : $inputName;
+            $value = '';
+
+            if ($isCheck) {
+                $selected = is_array($raw) ? $raw : (is_string($raw) && $raw !== '' ? [$raw] : []);
+                $allowedValues = [];
+                foreach ((array) ($field['choices'] ?? []) as $choice) {
+                    $allowedValues[] = (string) ($choice['value'] ?? '');
+                }
+                $picked = [];
+                $invalid = false;
+                foreach ($selected as $item) {
+                    if (! is_scalar($item)) {
+                        $invalid = true;
+                        continue;
+                    }
+                    $item = trim((string) $item);
+                    if ($item === '') {
+                        continue;
+                    }
+                    if (! in_array($item, $allowedValues, true)) {
+                        $invalid = true;
+                        continue;
+                    }
+                    $picked[$item] = true;
+                }
+                if ($invalid) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+                $ordered = [];
+                foreach ($allowedValues as $allowedValue) {
+                    if (isset($picked[$allowedValue])) {
+                        $ordered[$allowedValue] = true;
+                    }
+                }
+                $value = implode(',', array_keys($ordered));
+            } elseif (in_array($type, ['list', 'radio', 'users', 'table', 'columneqcriteria'], true)) {
+                if (is_array($raw)) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+                $value = trim((string) $raw);
+                if ($value !== '') {
+                    $allowedValues = [];
+                    foreach ((array) ($field['choices'] ?? []) as $choice) {
+                        $allowedValues[] = (string) ($choice['value'] ?? '');
+                    }
+                    if (! in_array($value, $allowedValues, true)) {
+                        $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                        continue;
+                    }
+                }
+            } elseif ($type === 'number') {
+                if (is_array($raw)) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+                $value = trim((string) $raw);
+                if ($value !== '' && ! is_numeric($value)) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+            } elseif ($type === 'date') {
+                if (is_array($raw)) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+                $value = trim((string) $raw);
+                if ($value !== '') {
+                    $normalized = $this->normalizeCardMetaDate($value);
+                    if ($normalized === null) {
+                        $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                        continue;
+                    }
+                    $value = $normalized;
+                }
+            } else {
+                if (is_array($raw)) {
+                    $result['errors'][$errorKey] = [t('%s has an invalid value', $label)];
+                    continue;
+                }
+                $value = $type === 'textarea' ? (string) $raw : $this->trimText((string) $raw);
+            }
+
+            if (! empty($field['is_required']) && trim($value) === '') {
+                $result['errors'][$errorKey] = [t('%s is required', $label)];
+                continue;
+            }
+
+            $result['values'][$key] = $value;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Parse a card date-time posted by the browser or in Kanboard's configured
+     * user format. Returns null for an invalid value; empty is handled by the
+     * caller as "clear".
+     *
+     * @param  string $value
+     * @return int|null
+     */
+    private function parseCardDateTime(string $value): ?int
+    {
+        $value = trim($value);
+        if ($value === '') {
+            return null;
+        }
+
+        // datetime-local uses "T" and may include seconds; Kanboard's parser
+        // expects a space and its supported formats only use minute precision.
+        if (preg_match('/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?$/', $value, $matches)) {
+            $value = $matches[1].' '.$matches[2];
+        }
+
+        try {
+            $timestamp = (int) $this->dateParser->getTimestamp($value);
+        } catch (\Throwable $e) {
+            return null;
+        }
+
+        return $timestamp > 0 ? $timestamp : null;
+    }
+
+    /**
+     * Normalize a MetaMagik "date" field value to the Y-m-d format expected by
+     * its HTML date input. Returns null when the value is not a valid date.
+     *
+     * @param  string $value
+     * @return string|null
+     */
+    private function normalizeCardMetaDate(string $value): ?string
+    {
+        if (preg_match('/^(\d{4})-(\d{2})-(\d{2})$/', $value, $matches)) {
+            if (! checkdate((int) $matches[2], (int) $matches[3], (int) $matches[1])) {
+                return null;
+            }
+            return sprintf('%04d-%02d-%02d', (int) $matches[1], (int) $matches[2], (int) $matches[3]);
+        }
+
+        $timestamp = $this->parseCardDateTime($value);
+        return $timestamp !== null ? date('Y-m-d', $timestamp) : null;
     }
 
     /**
@@ -1680,20 +1990,21 @@ class LeanKanbanController extends BaseController
     }
 
     /**
-     * Best-effort rollback of a freshly created child task (link insert failed).
+     * Best-effort rollback of a freshly created task when a following step
+     * (custom field save or child link insert) fails.
      *
-     * @param  int $childId
+     * @param  int $taskId
      * @return void
      */
-    private function rollbackChildTask(int $childId): void
+    private function rollbackFreshTask(int $taskId): void
     {
         try {
-            $removed = $this->taskModel->remove($childId);
+            $removed = $this->taskModel->remove($taskId);
             if (! $removed) {
-                $this->logger->error('LeanKanban: unable to roll back child task #'.$childId);
+                $this->logger->error('LeanKanban: unable to roll back fresh task #'.$taskId);
             }
         } catch (\Throwable $e) {
-            $this->logger->error('LeanKanban: rollback of child task #'.$childId.' failed: '.$e->getMessage());
+            $this->logger->error('LeanKanban: rollback of fresh task #'.$taskId.' failed: '.$e->getMessage());
         }
     }
 

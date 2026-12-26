@@ -430,7 +430,7 @@ return [
     'Failed to update the card. Refresh the board and try again.' => 'Failed to update the card. Refresh the board and try again.',
     'Updated card "%s"' => 'Updated card "%s"',
     'Edit card' => 'Edit card',
-    'Change the card title, description, color or tags. The card stays in its current big task, column and position.' => 'Change the card title, description, color or tags. The card stays in its current big task, column and position.',
+    'Change the card title, description, color, tags, start/end time or custom fields. The card stays in its current big task, column and position.' => 'Change the card title, description, color, tags, start/end time or custom fields. The card stays in its current big task, column and position.',
     'Card title' => 'Card title',
     'Edit card "%s"' => 'Edit card "%s"',
     'Move big task "%s" up to position %d' => 'Move big task "%s" up to position %d',
@@ -452,5 +452,21 @@ return [
     'Big task order updated' => 'Big task order updated',
     'The big task order was saved, but the board refresh failed. Refresh the page manually to see the latest state.' => 'The big task order was saved, but the board refresh failed. Refresh the page manually to see the latest state.',
 
+    // ---------------------------------------------------------------------
+    // v1.2.8: card start/end time + MetaMagik custom fields
+    'Start time' => 'Start time',
+    'End time' => 'End time',
+    'Due' => 'Due',
+    'Start' => 'Start',
+    'Start time: %s' => 'Start time: %s',
+    'Custom fields' => 'Custom fields',
+    'Leave empty to clear. End time cannot be earlier than start time.' => 'Leave empty to clear. End time cannot be earlier than start time.',
+    'Start time is invalid.' => 'Start time is invalid.',
+    'End time is invalid.' => 'End time is invalid.',
+    'End time cannot be earlier than start time.' => 'End time cannot be earlier than start time.',
+    '%s is required' => '%s is required',
+    '%s has an invalid value' => '%s has an invalid value',
+    'This field is required' => 'This field is required',
+    'Failed to save card custom fields. Please try again.' => 'Failed to save card custom fields. Please try again.',
     'Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.' => 'Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.',
 ];

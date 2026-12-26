@@ -19,6 +19,7 @@ $lkDefaultColor = (string) ($default_color ?? '');
 $lkCsrf = (string) ($csrf_token ?? '');
 $lkUrls = is_array($urls ?? null) ? $urls : [];
 $lkProjectTags = is_array($project_tags ?? null) ? array_values($project_tags) : [];
+$lkMetaFields = is_array($meta_fields ?? null) ? array_values($meta_fields) : [];
 
 // Accept URLs built with url->to() (raw "&") or url->href() ("&amp;") and
 // always emit a single, attribute-safe value.
@@ -72,6 +73,119 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
     <?php
     return (string) ob_get_clean();
 };
+
+/**
+ * Shared optional start/end date-time row for the create-parent, create-child
+ * and edit-card dialogs. Values are filled by lean-kanban.js from the card's
+ * data-date-*-input attributes when editing; new cards start empty.
+ */
+$lkRenderScheduleFields = static function (string $prefix) use ($lkE): string {
+    $startId = 'lk-' . $prefix . '-date-started';
+    $dueId = 'lk-' . $prefix . '-date-due';
+    ob_start();
+    ?>
+    <div class="lk-field-row lk-schedule-row">
+        <div class="lk-field">
+            <label class="lk-label" for="<?= $lkE($startId) ?>"><?= t('Start time') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+            <input class="lk-input" id="<?= $lkE($startId) ?>" name="date_started" type="datetime-local" step="60" autocomplete="off">
+        </div>
+        <div class="lk-field">
+            <label class="lk-label" for="<?= $lkE($dueId) ?>"><?= t('End time') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+            <input class="lk-input" id="<?= $lkE($dueId) ?>" name="date_due" type="datetime-local" step="60" autocomplete="off">
+        </div>
+    </div>
+    <p class="lk-help lk-schedule-help"><?= t('Leave empty to clear. End time cannot be earlier than start time.') ?></p>
+    <?php
+    return (string) ob_get_clean();
+};
+
+/**
+ * Shared MetaMagik custom-field inputs for the three card dialogs.
+ *
+ * Input names and value formats follow MetaMagik itself (metamagikkey_<name>,
+ * checkbox groups ...[] with comma-joined values), so values saved from this
+ * board remain visible/editable on Kanboard's native task pages and vice versa.
+ */
+$lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE): string {
+    if ($lkMetaFields === []) {
+        return '';
+    }
+    ob_start();
+    ?>
+    <div class="lk-meta-fields" data-meta-fields>
+        <input type="hidden" name="lk_meta_submitted" value="1">
+        <p class="lk-meta-fields-title"><i class="fa fa-list-alt" aria-hidden="true"></i><?= t('Custom fields') ?></p>
+        <?php foreach ($lkMetaFields as $lkMetaIndex => $lkMetaField): ?>
+            <?php
+            $lkMetaKey = (string) ($lkMetaField['key'] ?? '');
+            if ($lkMetaKey === '') {
+                continue;
+            }
+            $lkMetaType = (string) ($lkMetaField['data_type'] ?? 'text');
+            $lkMetaLabel = (string) ($lkMetaField['label'] ?? $lkMetaKey);
+            $lkMetaRequired = ! empty($lkMetaField['is_required']);
+            $lkMetaInputName = 'metamagikkey_' . $lkMetaKey;
+            $lkMetaId = 'lk-' . $prefix . '-meta-' . (int) $lkMetaIndex;
+            $lkMetaLabelId = $lkMetaId . '-label';
+            $lkMetaChoices = is_array($lkMetaField['choices'] ?? null) ? $lkMetaField['choices'] : [];
+            $lkMetaRequiredAttr = $lkMetaRequired ? ' required aria-required="true"' : '';
+            ?>
+            <?php if ($lkMetaType === 'check' || $lkMetaType === 'radio'): ?>
+                <div class="lk-field lk-meta-field lk-meta-field--<?= $lkE($lkMetaType) ?>"
+                     role="group"
+                     aria-labelledby="<?= $lkE($lkMetaLabelId) ?>"
+                     data-meta-field="<?= $lkE($lkMetaKey) ?>"
+                     <?php if ($lkMetaRequired): ?>aria-required="true"<?php endif; ?>
+                     <?php if ($lkMetaRequired): ?>data-lk-required-group="1" data-lk-field-label="<?= $lkE($lkMetaLabel) ?>"<?php endif; ?>>
+                    <span class="lk-label" id="<?= $lkE($lkMetaLabelId) ?>"><?= $lkE($lkMetaLabel) ?><?php if ($lkMetaRequired): ?> <span class="lk-required" aria-hidden="true">*</span><?php else: ?> <span class="lk-optional"><?= t('(optional)') ?></span><?php endif; ?></span>
+                    <div class="lk-meta-options">
+                        <?php if ($lkMetaChoices === []): ?>
+                            <span class="lk-help">—</span>
+                        <?php endif; ?>
+                        <?php foreach ($lkMetaChoices as $lkChoiceIndex => $lkChoice): ?>
+                            <?php
+                            $lkChoiceValue = (string) ($lkChoice['value'] ?? '');
+                            $lkChoiceLabel = (string) ($lkChoice['label'] ?? $lkChoiceValue);
+                            $lkChoiceId = $lkMetaId . '-' . (int) $lkChoiceIndex;
+                            $lkChoiceName = $lkMetaType === 'check' ? $lkMetaInputName . '[]' : $lkMetaInputName;
+                            ?>
+                            <label class="lk-meta-option" for="<?= $lkE($lkChoiceId) ?>">
+                                <input type="<?= $lkMetaType === 'check' ? 'checkbox' : 'radio' ?>" id="<?= $lkE($lkChoiceId) ?>" name="<?= $lkE($lkChoiceName) ?>" value="<?= $lkE($lkChoiceValue) ?>">
+                                <span><?= $lkE($lkChoiceLabel) ?></span>
+                            </label>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+            <?php else: ?>
+                <div class="lk-field lk-meta-field lk-meta-field--<?= $lkE($lkMetaType) ?>" data-meta-field="<?= $lkE($lkMetaKey) ?>">
+                    <label class="lk-label" for="<?= $lkE($lkMetaId) ?>"><?= $lkE($lkMetaLabel) ?><?php if ($lkMetaRequired): ?> <span class="lk-required" aria-hidden="true">*</span><?php else: ?> <span class="lk-optional"><?= t('(optional)') ?></span><?php endif; ?></label>
+                    <?php if ($lkMetaType === 'textarea'): ?>
+                        <textarea class="lk-input lk-textarea lk-meta-textarea" id="<?= $lkE($lkMetaId) ?>" name="<?= $lkE($lkMetaInputName) ?>" rows="2" autocomplete="off"<?= $lkMetaRequiredAttr ?>></textarea>
+                    <?php elseif ($lkMetaType === 'number'): ?>
+                        <div class="lk-meta-input-affix">
+                            <?php if ((string) ($lkMetaField['options'] ?? '') !== ''): ?><span aria-hidden="true"><?= $lkE((string) $lkMetaField['options']) ?></span><?php endif; ?>
+                            <input class="lk-input" id="<?= $lkE($lkMetaId) ?>" name="<?= $lkE($lkMetaInputName) ?>" type="number" step="any" inputmode="decimal" autocomplete="off"<?= $lkMetaRequiredAttr ?>>
+                        </div>
+                    <?php elseif ($lkMetaType === 'date'): ?>
+                        <input class="lk-input" id="<?= $lkE($lkMetaId) ?>" name="<?= $lkE($lkMetaInputName) ?>" type="date" autocomplete="off"<?= $lkMetaRequiredAttr ?>>
+                    <?php elseif ($lkMetaType === 'text'): ?>
+                        <input class="lk-input" id="<?= $lkE($lkMetaId) ?>" name="<?= $lkE($lkMetaInputName) ?>" type="text" autocomplete="off"<?= $lkMetaRequiredAttr ?>>
+                    <?php else: ?>
+                        <select class="lk-input lk-select" id="<?= $lkE($lkMetaId) ?>" name="<?= $lkE($lkMetaInputName) ?>"<?= $lkMetaRequiredAttr ?>>
+                            <option value="">—</option>
+                            <?php foreach ($lkMetaChoices as $lkChoice): ?>
+                                <?php $lkChoiceValue = (string) ($lkChoice['value'] ?? ''); ?>
+                                <option value="<?= $lkE($lkChoiceValue) ?>"><?= $lkE((string) ($lkChoice['label'] ?? $lkChoiceValue)) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    <?php endif; ?>
+                </div>
+            <?php endif; ?>
+        <?php endforeach; ?>
+    </div>
+    <?php
+    return (string) ob_get_clean();
+};
 ?>
 <div id="lk-app"
      class="lk-app"
@@ -107,6 +221,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
             'csrf_token' => $lkCsrf,
             'urls' => $lkUrls,
             'project_tags' => $lkProjectTags,
+            'meta_fields' => $lkMetaFields,
         ]) ?>
     </div>
 
@@ -189,6 +304,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                     <label class="lk-label" for="lk-parent-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <textarea class="lk-input lk-textarea" id="lk-parent-description" name="description" rows="3" maxlength="5000" placeholder="<?= $lkA('Add acceptance criteria or context') ?>"></textarea>
                 </div>
+                <?= $lkRenderScheduleFields('parent') ?>
                 <?= $lkRenderTagPicker() ?>
                 <div class="lk-field-row">
                     <div class="lk-field">
@@ -209,6 +325,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                         </select>
                     </div>
                 </div>
+                <?= $lkRenderMetaFields('parent') ?>
                 <footer class="lk-dialog-foot">
                     <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
                     <button type="submit" id="lk-parent-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Create parent card') ?>" title="<?= $lkA('Create parent card') ?>">
@@ -253,6 +370,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                     <label class="lk-label" for="lk-child-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <textarea class="lk-input lk-textarea" id="lk-child-description" name="description" rows="3" maxlength="5000" placeholder="<?= $lkA('Add implementation details or expected output for this step') ?>"></textarea>
                 </div>
+                <?= $lkRenderScheduleFields('child') ?>
                 <div class="lk-field lk-field--half">
                     <label class="lk-label" for="lk-child-color"><?= t('Color') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <select class="lk-input lk-select" id="lk-child-color" name="color_id">
@@ -263,6 +381,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                     </select>
                 </div>
                 <?= $lkRenderTagPicker() ?>
+                <?= $lkRenderMetaFields('child') ?>
                 <footer class="lk-dialog-foot">
                     <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
                     <button type="submit" id="lk-child-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Add child card') ?>" title="<?= $lkA('Add child card') ?>">
@@ -288,7 +407,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
             <form id="lk-card-form" class="lk-form" data-form-kind="card" method="post" action="<?= $lkE($lkUrl('update_card')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="task_id" value="">
-                <p class="lk-dialog-lead"><?= t('Change the card title, description, color or tags. The card stays in its current big task, column and position.') ?></p>
+                <p class="lk-dialog-lead"><?= t('Change the card title, description, color, tags, start/end time or custom fields. The card stays in its current big task, column and position.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -307,6 +426,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                     <label class="lk-label" for="lk-edit-card-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <textarea class="lk-input lk-textarea" id="lk-edit-card-description" name="description" rows="4" maxlength="5000"></textarea>
                 </div>
+                <?= $lkRenderScheduleFields('edit') ?>
                 <div class="lk-field lk-field--half">
                     <label class="lk-label" for="lk-edit-card-color"><?= t('Color') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <select class="lk-input lk-select" id="lk-edit-card-color" name="color_id">
@@ -317,6 +437,7 @@ $lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTag
                     </select>
                 </div>
                 <?= $lkRenderTagPicker() ?>
+                <?= $lkRenderMetaFields('edit') ?>
                 <footer class="lk-dialog-foot">
                     <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
                     <button type="submit" id="lk-card-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Save changes') ?>" title="<?= $lkA('Save changes') ?>">

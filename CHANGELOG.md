@@ -2,6 +2,22 @@
 
 本项目按语义化版本维护。以下记录汇总仓库建立前已发布的 1.x 版本变化。
 
+## [1.2.8] - 2026-12-26
+
+### 新增
+
+- **卡片开始/结束时间**：新建父卡片、新建子卡片与编辑卡片弹层均新增 `date_started` / `date_due` 两个 `datetime-local` 字段（可留空）；写入 Kanboard 原生 `tasks.date_started` / `tasks.date_due`。服务端校验日期格式与「结束不能早于开始」，并兼容旧客户端（未提交日期则不修改原值）。
+- **卡片展示开始/截止时间**：卡片元信息区新增「开始 <日期时间>」与更醒目的「截止 <日期时间>」chip；新增 `data-date-started` / `data-date-due` / `data-date-*-input` 供编辑弹层预填；逾期样式沿用原规则。
+- **MetaMagik 自定义字段**：接入 MetaMagik `metadata_types`（全局 + 当前项目），支持 text / textarea / number / date / list / radio / check / users / table / columneqcriteria。三个弹层以 `metamagikkey_<name>`（checkbox 组 `…[]`）编辑并按必填/选项校验；保存到核心 `task_has_metadata`，MetaMagik 原生任务详情可见。卡片展示所有有值字段（`data-custom-field`）及 `data-custom-fields` 预填 JSON。未安装 MetaMagik 时自动不显示、不报错，不修改 MetaMagik 源码。
+- 新增 14 条中英双语文案（共 454 键）；更新编辑弹层引导语与弹层高度较大时的打开滚动位置。
+
+### 说明
+
+- 无 Schema 变更（继续 v3）；不修改 Kanboard 核心 / MetaMagik 插件。
+- 支持全部 MetaMagik 字段类型；旧客户端调用 `updateCard` 不传日期/自定义字段时保持原值；`lk_meta_submitted=1` 用于区分新表单与旧客户端 checkbox 组清空语义。
+- 版本 1.2.8；`dist/LeanKanban-1.2.8.zip`（19 files，SHA-256 `a2a851efc8d34f8bbc752b4438c13cfea5b559a7f135b368bf552284183411d7`）。
+- 验证：本地 HTTP QA 73 断言 PASS；浏览器（Ego/Chrome，1264×805）实测编辑预填/保存、新增父卡、子卡预填、日期范围校验；`php -l`、`node --check`、`tests/i18n_check.py`、打包自检 PASS。详见 `docs/v1.2.8-plan.md`。
+
 ## [1.2.7] - 2026-12-26
 
 ### 变更

@@ -73,6 +73,13 @@ class LeanKanbanModel extends Base
     private $relationLinkIds = null;
 
     /**
+     * Per-request cache of MetaMagik custom field definitions by project id.
+     *
+     * @var array<int, array<int, array<string, mixed>>>
+     */
+    private $metaFieldCache = [];
+
+    /**
      * Create a parent -> child relation using the native internal links.
      *
      * TaskLinkModel::create() writes both directions atomically
@@ -362,6 +369,8 @@ class LeanKanbanModel extends Base
         $tagsByTask = $this->loadTags($taskIds);
         $progressByTask = $this->getProgressForTasks($projectId, $boardRows);
         $commentsByTask = $this->getCommentCounts($taskIds);
+        $metaFields = $this->getCardMetaFields($projectId);
+        $metaValuesByTask = $this->getCardMetaValues($taskIds);
 
         $boardTasks = [];
         foreach ($boardRows as $row) {
@@ -370,7 +379,9 @@ class LeanKanbanModel extends Base
                 $row,
                 isset($tagsByTask[$taskId]) ? $tagsByTask[$taskId] : [],
                 isset($progressByTask[$taskId]) ? $progressByTask[$taskId] : [],
-                isset($commentsByTask[$taskId]) ? (int) $commentsByTask[$taskId] : 0
+                isset($commentsByTask[$taskId]) ? (int) $commentsByTask[$taskId] : 0,
+                isset($metaValuesByTask[$taskId]) ? $metaValuesByTask[$taskId] : [],
+                $metaFields
             );
         }
         $boardTasks = $this->sortByPositionThenId($boardTasks);
@@ -540,7 +551,259 @@ class LeanKanbanModel extends Base
             'summary' => $summary,
             'archive_count' => $this->getArchivedLaneCount($projectId),
             'card_archive_count' => (int) array_sum($laneArchiveClosed),
+            'meta_fields' => $metaFields,
         ];
+    }
+
+    /**
+     * MetaMagik custom field definitions available to this project's cards.
+     *
+     * The MetaMagik plugin owns the `metadata_types` table. It is optional:
+     * when the plugin is not installed (or the table is unavailable) the board
+     * simply renders no custom fields. Definitions from MetaMagik's "Global"
+     * scope (attached_to = 0) and the current project are included, matching
+     * the plugin's own getAllInScope() selection.
+     *
+     * @param  int $projectId
+     * @return array<int, array<string, mixed>>
+     */
+    public function getCardMetaFields(int $projectId): array
+    {
+        $projectId = max(0, $projectId);
+        if (array_key_exists($projectId, $this->metaFieldCache)) {
+            return $this->metaFieldCache[$projectId];
+        }
+
+        $this->metaFieldCache[$projectId] = [];
+
+        try {
+            $rows = $this->db->table('metadata_types')
+                ->beginOr()
+                ->eq('attached_to', 0)
+                ->eq('attached_to', $projectId)
+                ->closeOr()
+                ->asc('column_number')
+                ->asc('position')
+                ->asc('id')
+                ->findAll();
+        } catch (\Throwable $e) {
+            // MetaMagik is optional; no table means no custom fields.
+            $this->logger->debug('LeanKanban: MetaMagik custom fields unavailable: '.$e->getMessage());
+            return [];
+        }
+
+        if (! is_array($rows)) {
+            return [];
+        }
+
+        $allowedTypes = [
+            'text', 'textarea', 'number', 'date', 'list', 'radio',
+            'check', 'users', 'table', 'columneqcriteria',
+        ];
+        $fields = [];
+
+        foreach ($rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+
+            $key = trim((string) ($row['human_name'] ?? ''));
+            if ($key === '') {
+                continue;
+            }
+
+            $type = strtolower(trim((string) ($row['data_type'] ?? '')));
+            if (! in_array($type, $allowedTypes, true)) {
+                $type = 'text';
+            }
+
+            $label = trim((string) ($row['beauty_name'] ?? ''));
+            if ($label === '') {
+                $label = trim((string) (preg_replace('/_/', ' ', $key) ?? $key));
+            }
+            if ($label === '') {
+                $label = $key;
+            }
+
+            $options = (string) ($row['options'] ?? '');
+            $fields[] = [
+                'key' => $key,
+                'label' => $label,
+                'data_type' => $type,
+                'is_required' => ! empty($row['is_required']),
+                'options' => $options,
+                'choices' => $this->buildCardMetaChoices($type, $options),
+            ];
+        }
+
+        $this->metaFieldCache[$projectId] = $fields;
+
+        return $fields;
+    }
+
+    /**
+     * MetaMagik values for a set of tasks, grouped by task id.
+     *
+     * Only the values whose metadata name matches one of the configured field
+     * keys are used by normalizeTask(); extra metadata added from the native
+     * task sidebar does not leak onto the card.
+     *
+     * @param  int[] $taskIds
+     * @return array<int, array<string, string>>
+     */
+    public function getCardMetaValues(array $taskIds): array
+    {
+        $ids = [];
+        foreach ($taskIds as $taskId) {
+            $taskId = (int) $taskId;
+            if ($taskId > 0) {
+                $ids[$taskId] = $taskId;
+            }
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        try {
+            $rows = $this->db->table('task_has_metadata')
+                ->in('task_id', array_values($ids))
+                ->findAll();
+        } catch (\Throwable $e) {
+            $this->logger->debug('LeanKanban: task metadata unavailable: '.$e->getMessage());
+            return [];
+        }
+
+        $values = [];
+        foreach ((array) $rows as $row) {
+            if (! is_array($row)) {
+                continue;
+            }
+            $taskId = (int) ($row['task_id'] ?? 0);
+            $name = (string) ($row['name'] ?? '');
+            if ($taskId > 0 && $name !== '') {
+                $values[$taskId][$name] = (string) ($row['value'] ?? '');
+            }
+        }
+
+        return $values;
+    }
+
+    /**
+     * Persist MetaMagik custom field values for one task via the core task
+     * metadata model (the same table and format the plugin uses).
+     *
+     * @param  int                 $taskId
+     * @param  array<string,string> $values Field key => value
+     * @return bool
+     */
+    public function saveCardMetaValues(int $taskId, array $values): bool
+    {
+        if ($taskId <= 0 || $values === []) {
+            return $taskId > 0;
+        }
+
+        try {
+            return (bool) $this->taskMetadataModel->save($taskId, $values);
+        } catch (\Throwable $e) {
+            $this->logger->error('LeanKanban: unable to save card custom fields: '.$e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Resolve the selectable choices of one MetaMagik field.
+     *
+     * Choice arrays are ordered lists of ['value' => string, 'label' => string]
+     * so numeric-looking values never become PHP array keys with type surprises.
+     *
+     * @param  string $dataType
+     * @param  string $options
+     * @return array<int, array{value:string,label:string}>
+     */
+    private function buildCardMetaChoices(string $dataType, string $options): array
+    {
+        $map = [];
+        $add = static function ($value, $label = null) use (&$map): void {
+            $value = trim((string) $value);
+            if ($value === '') {
+                return;
+            }
+            $label = $label === null ? $value : trim((string) $label);
+            if ($label === '') {
+                $label = $value;
+            }
+            if (! array_key_exists($value, $map)) {
+                $map[$value] = $label;
+            }
+        };
+
+        try {
+            if (in_array($dataType, ['list', 'radio', 'check'], true)) {
+                foreach (explode(',', $options) as $option) {
+                    $add($option);
+                }
+            } elseif ($dataType === 'users') {
+                $users = $this->userModel->getActiveUsersList(false);
+                foreach ((array) $users as $userName) {
+                    $add((string) $userName);
+                }
+            } elseif ($dataType === 'table') {
+                $parts = array_map('trim', explode(',', $options));
+                if (count($parts) >= 3
+                    && $this->isSafeMetaIdentifier($parts[0])
+                    && $this->isSafeMetaIdentifier($parts[1])
+                    && $this->isSafeMetaIdentifier($parts[2])
+                ) {
+                    // MetaMagik's kvlist stores the value column in the task
+                    // metadata (its form maps value-column => key-column).
+                    // Keep that stored-value convention so existing values
+                    // remain editable here and on the native task page.
+                    $rows = $this->db->table($parts[0])
+                        ->columns($parts[1], $parts[2])
+                        ->findAll();
+                    foreach ((array) $rows as $row) {
+                        $add((string) ($row[$parts[2]] ?? ''));
+                    }
+                }
+            } elseif ($dataType === 'columneqcriteria') {
+                $parts = array_map('trim', explode(',', $options));
+                if (count($parts) >= 4
+                    && $this->isSafeMetaIdentifier($parts[0])
+                    && $this->isSafeMetaIdentifier($parts[1])
+                    && $this->isSafeMetaIdentifier($parts[3])
+                ) {
+                    $rows = $this->db->table($parts[0])
+                        ->eq($parts[1], $parts[2])
+                        ->findAllByColumn($parts[3]);
+                    foreach ((array) $rows as $rowValue) {
+                        $add((string) $rowValue);
+                    }
+                }
+            }
+        } catch (\Throwable $e) {
+            $this->logger->debug('LeanKanban: unable to load MetaMagik field choices: '.$e->getMessage());
+            $map = [];
+        }
+
+        $choices = [];
+        foreach ($map as $value => $label) {
+            $choices[] = ['value' => (string) $value, 'label' => (string) $label];
+        }
+
+        return $choices;
+    }
+
+    /**
+     * MetaMagik field options may point at arbitrary DB tables/columns. Only
+     * simple identifiers are accepted before they are used in a query builder.
+     *
+     * @param  string $identifier
+     * @return bool
+     */
+    private function isSafeMetaIdentifier(string $identifier): bool
+    {
+        return (bool) preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $identifier);
     }
 
     /**
@@ -1978,7 +2241,14 @@ class LeanKanbanModel extends Base
      * @param  int   $nbComments
      * @return array
      */
-    private function normalizeTask(array $row, array $tags, array $progressInfo = [], int $nbComments = 0): array
+    private function normalizeTask(
+        array $row,
+        array $tags,
+        array $progressInfo = [],
+        int $nbComments = 0,
+        array $metaValues = [],
+        array $metaFields = []
+    ): array
     {
         $normalizedTags = [];
         foreach ($tags as $tag) {
@@ -1990,6 +2260,14 @@ class LeanKanbanModel extends Base
 
         $assigneeName = (string) ($row['assignee_name'] ?? '');
         $assigneeUsername = (string) ($row['assignee_username'] ?? '');
+
+        $cardMetaValues = [];
+        foreach ($metaFields as $metaField) {
+            $metaKey = (string) ($metaField['key'] ?? '');
+            if ($metaKey !== '') {
+                $cardMetaValues[$metaKey] = (string) ($metaValues[$metaKey] ?? '');
+            }
+        }
 
         return [
             'id' => (int) $row['id'],
@@ -2017,6 +2295,7 @@ class LeanKanbanModel extends Base
             'swimlane_id' => (int) ($row['swimlane_id'] ?? 0),
             'position' => (int) ($row['position'] ?? 0),
             'tags' => $normalizedTags,
+            'meta_values' => $cardMetaValues,
         ];
     }
 

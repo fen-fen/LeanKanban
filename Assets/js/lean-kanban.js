@@ -408,6 +408,13 @@
                 dialog.setAttribute('open', '');
             }
         }
+        // Native showModal() focuses [autofocus] and may scroll the inner
+        // dialog card to it. Tall card dialogs (dates + custom fields) should
+        // still open at their header; the explicit focus below avoids scrolling.
+        var dialogScroller = dialog.querySelector('.lk-dialog-card');
+        if (dialogScroller) {
+            dialogScroller.scrollTop = 0;
+        }
         var focusTarget = dialog.querySelector('[autofocus]')
             || dialog.querySelector('.lk-input, .lk-select, .lk-textarea, button[type="submit"]');
         if (focusTarget) {
@@ -786,6 +793,73 @@
         });
     }
 
+    /* ---- v1.2.8: MetaMagik custom fields (shared create/edit dialogs) ---- */
+    function readCardCustomFields(card) {
+        if (!card) {
+            return {};
+        }
+        try {
+            var parsed = JSON.parse(card.getAttribute('data-custom-fields') || '{}');
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                return parsed;
+            }
+        } catch (parseError) {
+            /* fall through to an empty map */
+        }
+        return {};
+    }
+
+    /**
+     * Fill (or clear) the MetaMagik inputs of a dialog from a key => value map.
+     * Inputs follow MetaMagik's names: metamagikkey_<key>, and
+     * metamagikkey_<key>[] for checkbox groups (stored comma-joined).
+     */
+    function fillCardCustomFields(form, values) {
+        if (!form || !form.elements) {
+            return;
+        }
+        var data = values && typeof values === 'object' && !Array.isArray(values) ? values : {};
+        Array.prototype.forEach.call(form.elements, function (field) {
+            var name = field.name || '';
+            if (name.indexOf('metamagikkey_') !== 0) {
+                return;
+            }
+            var key = name.slice('metamagikkey_'.length);
+            if (key.slice(-2) === '[]') {
+                key = key.slice(0, -2);
+            }
+            var raw = Object.prototype.hasOwnProperty.call(data, key) ? data[key] : '';
+            raw = raw === null || typeof raw === 'undefined' ? '' : String(raw);
+
+            if (field.type === 'checkbox') {
+                var selected = raw === '' ? [] : raw.split(',');
+                var isChecked = false;
+                for (var i = 0; i < selected.length; i++) {
+                    if (String(selected[i]).trim() === String(field.value)) {
+                        isChecked = true;
+                        break;
+                    }
+                }
+                field.checked = isChecked;
+            } else if (field.type === 'radio') {
+                field.checked = String(field.value) === raw;
+            } else if (field.tagName === 'SELECT') {
+                var optionExists = Array.prototype.some.call(field.options, function (option) {
+                    return option.value === raw;
+                });
+                if (!optionExists && raw !== '') {
+                    var extra = document.createElement('option');
+                    extra.value = raw;
+                    extra.textContent = raw;
+                    field.appendChild(extra);
+                }
+                field.value = raw;
+            } else {
+                field.value = raw;
+            }
+        });
+    }
+
     function openParentDialog(trigger) {
         var dialog = document.getElementById('lk-parent-dialog');
         var form = document.getElementById('lk-parent-form');
@@ -794,6 +868,7 @@
         }
         resetDialog(dialog);
         form.reset();
+        fillCardCustomFields(form, {});
         renderTagOptions(form.querySelector('[data-tag-options]'), []);
         var lane = trigger.closest('.lk-lane');
         var laneName = trigger.getAttribute('data-lane-name') || (lane ? lane.getAttribute('data-lane-name') || '' : '');
@@ -829,6 +904,7 @@
         }
         resetDialog(dialog);
         form.reset();
+        fillCardCustomFields(form, {});
         renderTagOptions(form.querySelector('[data-tag-options]'), []);
         var parentId = trigger.getAttribute('data-parent-id') || '';
         var parentTitle = trigger.getAttribute('data-parent-title') || '';
@@ -891,6 +967,9 @@
             });
             colorSelect.value = colorFound ? colorId : '';
         }
+        setFieldValue(form, 'date_started', card.getAttribute('data-date-started-input') || '');
+        setFieldValue(form, 'date_due', card.getAttribute('data-date-due-input') || '');
+        fillCardCustomFields(form, readCardCustomFields(card));
         renderTagOptions(form.querySelector('[data-tag-options]'), tags);
         var kindLabel = document.getElementById('lk-card-dialog-kind');
         if (kindLabel) {
@@ -1261,6 +1340,15 @@
                 var candidate = form.elements.namedItem(name);
                 if (candidate && candidate.setAttribute) {
                     field = candidate;
+                } else if (candidate && candidate.length && candidate[0] && candidate[0].setAttribute) {
+                    // A checkbox/radio group (RadioNodeList): mark every control
+                    // of the group so browsers and CSS expose the error state.
+                    for (var ci = 0; ci < candidate.length; ci++) {
+                        if (candidate[ci] && candidate[ci].setAttribute) {
+                            markInvalid(candidate[ci]);
+                        }
+                    }
+                    field = candidate[0];
                 }
             }
             if (field) {
@@ -1323,6 +1411,41 @@
                     }
                 } catch (commentFocusError2) {
                     /* ignore */
+                }
+                return false;
+            }
+        }
+        if (kind === 'parent' || kind === 'child' || kind === 'card') {
+            var startField = form.elements.namedItem('date_started');
+            var dueField = form.elements.namedItem('date_due');
+            var startValue = startField && typeof startField.value === 'string' ? startField.value : '';
+            var dueValue = dueField && typeof dueField.value === 'string' ? dueField.value : '';
+            if (startValue !== '' && dueValue !== '' && dueValue < startValue) {
+                markInvalid(dueField);
+                showFormError(form, lkT('End time cannot be earlier than start time.'));
+                try {
+                    dueField.focus();
+                } catch (dueFocusError) {
+                    /* ignore */
+                }
+                return false;
+            }
+            var requiredGroups = form.querySelectorAll('[data-lk-required-group]');
+            for (var groupIndex = 0; groupIndex < requiredGroups.length; groupIndex++) {
+                var requiredGroup = requiredGroups[groupIndex];
+                if (requiredGroup.querySelector('input:checked')) {
+                    continue;
+                }
+                requiredGroup.setAttribute('aria-invalid', 'true');
+                var groupLabel = requiredGroup.getAttribute('data-lk-field-label') || '';
+                showFormError(form, groupLabel ? lkT('%s is required', groupLabel) : lkT('This field is required'));
+                var firstGroupInput = requiredGroup.querySelector('input');
+                if (firstGroupInput) {
+                    try {
+                        firstGroupInput.focus();
+                    } catch (groupFocusError) {
+                        /* ignore */
+                    }
                 }
                 return false;
             }

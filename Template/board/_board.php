@@ -32,6 +32,9 @@ $lkProjectTagsJson = json_encode($lkProjectTags, JSON_UNESCAPED_UNICODE | JSON_U
 if ($lkProjectTagsJson === false) {
     $lkProjectTagsJson = '[]';
 }
+$lkMetaFields = is_array($meta_fields ?? null)
+    ? array_values($meta_fields)
+    : (is_array($lkBoard['meta_fields'] ?? null) ? array_values($lkBoard['meta_fields']) : []);
 
 $lkE = function ($value): string {
     return $this->text->e((string) $value);
@@ -132,6 +135,84 @@ $lkInitial = static function (string $name): string {
     return strtoupper(substr($name, 0, 1));
 };
 
+$lkCardDateLabel = function (int $timestamp): string {
+    if ($timestamp <= 0) {
+        return '';
+    }
+
+    // Same convention as Kanboard's native task footer: midnight means a
+    // date-only value; any other time is shown with the configured time format.
+    return date('Hi', $timestamp) === '0000'
+        ? (string) $this->dt->date($timestamp)
+        : (string) $this->dt->datetime($timestamp);
+};
+
+$lkCardDateInput = static function (int $timestamp): string {
+    return $timestamp > 0 ? date('Y-m-d\TH:i', $timestamp) : '';
+};
+
+/**
+ * Human-readable value for one MetaMagik custom field, used on the card.
+ * Returns the stored value when it is unknown/unmapped (never drops data).
+ */
+$lkFormatMetaValue = function (array $field, string $value): string {
+    $type = (string) ($field['data_type'] ?? 'text');
+
+    if ($type === 'date') {
+        $timestamp = ctype_digit($value) ? (int) $value : strtotime($value);
+        return $timestamp !== false && $timestamp > 0 ? (string) $this->dt->date($timestamp) : $value;
+    }
+
+    if ($type === 'number') {
+        return (string) ($field['options'] ?? '').$value;
+    }
+
+    if ($type === 'check') {
+        $selected = [];
+        foreach (explode(',', $value) as $item) {
+            $item = trim($item);
+            if ($item !== '') {
+                $selected[$item] = true;
+            }
+        }
+        $labels = [];
+        foreach ((array) ($field['choices'] ?? []) as $choice) {
+            $choiceValue = (string) ($choice['value'] ?? '');
+            if ($choiceValue !== '' && isset($selected[$choiceValue])) {
+                $labels[] = (string) ($choice['label'] ?? $choiceValue);
+                unset($selected[$choiceValue]);
+            }
+        }
+        foreach (array_keys($selected) as $rest) {
+            $labels[] = (string) $rest;
+        }
+        return implode(', ', $labels);
+    }
+
+    if (in_array($type, ['list', 'radio', 'users', 'table', 'columneqcriteria'], true)) {
+        foreach ((array) ($field['choices'] ?? []) as $choice) {
+            if ((string) ($choice['value'] ?? '') === $value) {
+                return (string) ($choice['label'] ?? $value);
+            }
+        }
+    }
+
+    return $value;
+};
+
+/**
+ * Value stored in data-custom-fields for the edit dialog's native inputs.
+ * MetaMagik dates are saved as Y-m-d strings (HTML date inputs need this).
+ */
+$lkMetaInputValue = function (array $field, string $value): string {
+    if ((string) ($field['data_type'] ?? 'text') !== 'date' || $value === '') {
+        return $value;
+    }
+
+    $timestamp = ctype_digit($value) ? (int) $value : strtotime($value);
+    return $timestamp !== false && $timestamp > 0 ? date('Y-m-d', $timestamp) : '';
+};
+
 /**
  * Render one card. Kind is "parent" or "child"; parentId is the owning parent
  * task id (for a parent card this is its own id).
@@ -149,7 +230,12 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
     $lkLastColumnId,
     $lkDoneColumnIds,
     $lkColors,
-    $lkTaskUrl
+    $lkTaskUrl,
+    $lkMetaFields,
+    $lkCardDateLabel,
+    $lkCardDateInput,
+    $lkFormatMetaValue,
+    $lkMetaInputValue
 ): string {
     $taskId = (int) ($task['id'] ?? 0);
     $title = trim((string) ($task['title'] ?? ''));
@@ -174,10 +260,39 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
         $assignee = trim((string) ($task['assignee_username'] ?? ''));
     }
 
+    $started = (int) ($task['date_started'] ?? 0);
+    $startedLabel = $started > 0 ? $lkCardDateLabel($started) : '';
+    $startedInput = $lkCardDateInput($started);
     $due = (int) ($task['date_due'] ?? 0);
-    $dueLabel = $due > 0 ? (string) $this->dt->date($due) : '';
+    $dueLabel = $due > 0 ? $lkCardDateLabel($due) : '';
+    $dueInput = $lkCardDateInput($due);
     $isDoneColumn = isset($lkDoneColumnIds[$columnId]);
     $isOverdue = $due > 0 && ! $isDoneColumn && $due < strtotime('today');
+
+    $metaValues = is_array($task['meta_values'] ?? null) ? $task['meta_values'] : [];
+    $shownCustomFields = [];
+    $metaEditValues = [];
+    foreach ($lkMetaFields as $metaField) {
+        $metaKey = (string) ($metaField['key'] ?? '');
+        if ($metaKey === '') {
+            continue;
+        }
+        $metaValue = (string) ($metaValues[$metaKey] ?? '');
+        $metaEditValues[$metaKey] = $lkMetaInputValue($metaField, $metaValue);
+        if (trim($metaValue) === '') {
+            continue;
+        }
+        $shownCustomFields[] = [
+            'key' => $metaKey,
+            'label' => (string) ($metaField['label'] ?? $metaKey),
+            'display' => $lkFormatMetaValue($metaField, $metaValue),
+            'value' => $metaValue,
+        ];
+    }
+    $metaEditJson = json_encode($metaEditValues, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+    if ($metaEditJson === false) {
+        $metaEditJson = '{}';
+    }
 
     $nbSubtasks = $lkNum($task['nb_subtasks'] ?? 0);
     $nbCompletedSubtasks = min($nbSubtasks, $lkNum($task['nb_completed_subtasks'] ?? 0));
@@ -219,7 +334,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
         ? e('Move %s #%d right to "%s"', $kindLabel, $taskId, $nextTitle)
         : e('%s #%d is already in the rightmost column and cannot move right', $kindLabel, $taskId);
     $hasMoveButtons = $lkCanWrite && count($lkColumns) > 1;
-    $hasMeta = $assignee !== '' || $due > 0 || $nbSubtasks > 0 || ($kind === 'parent' && $childrenTotal > 0);
+    $hasMeta = $assignee !== '' || $started > 0 || $due > 0 || $nbSubtasks > 0 || ($kind === 'parent' && $childrenTotal > 0);
 
     ob_start();
     ?>
@@ -235,6 +350,11 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
              data-color-id="<?= $lkE($colorId) ?>"
              data-description="<?= $lkE((string) ($task['description'] ?? '')) ?>"
              data-tags="<?= $lkE($tagNamesJson) ?>"
+             data-date-started="<?= $started > 0 ? $started : '' ?>"
+             data-date-due="<?= $due > 0 ? $due : '' ?>"
+             data-date-started-input="<?= $lkE($startedInput) ?>"
+             data-date-due-input="<?= $lkE($dueInput) ?>"
+             data-custom-fields="<?= $lkE($metaEditJson) ?>"
              data-progress="<?= $lkProgress ?>"
              data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>"
              data-comment-count="<?= $lkNbComments ?>"
@@ -278,10 +398,16 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                         <span class="lk-meta-label"><?= $lkE($assignee) ?></span>
                     </span>
                 <?php endif; ?>
+                <?php if ($started > 0): ?>
+                    <span class="lk-meta-chip lk-meta-chip--date lk-meta-chip--start" data-date-field="date_started" title="<?= $lkA('Start time: %s', $startedLabel) ?>">
+                        <i class="fa fa-play-circle-o" aria-hidden="true"></i>
+                        <span class="lk-meta-label"><span class="lk-meta-prefix"><?= t('Start') ?></span> <?= $lkE($startedLabel) ?></span>
+                    </span>
+                <?php endif; ?>
                 <?php if ($due > 0): ?>
-                    <span class="lk-meta-chip<?= $isOverdue ? ' is-overdue' : '' ?>" title="<?= $isOverdue ? $lkA('Overdue · Due date: %s', $dueLabel) : $lkA('Due date: %s', $dueLabel) ?>">
+                    <span class="lk-meta-chip lk-meta-chip--date lk-meta-chip--due<?= $isOverdue ? ' is-overdue' : '' ?>" data-date-field="date_due" title="<?= $isOverdue ? $lkA('Overdue · Due date: %s', $dueLabel) : $lkA('Due date: %s', $dueLabel) ?>">
                         <i class="fa fa-calendar-o" aria-hidden="true"></i>
-                        <span class="lk-meta-label"><?= $lkE($dueLabel) ?><?= $isOverdue ? ' · ' . t('Overdue') : '' ?></span>
+                        <span class="lk-meta-label"><span class="lk-meta-prefix"><?= t('Due') ?></span> <?= $lkE($dueLabel) ?><?= $isOverdue ? ' · ' . t('Overdue') : '' ?></span>
                     </span>
                 <?php endif; ?>
                 <?php if ($nbSubtasks > 0): ?>
@@ -296,6 +422,16 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                         <span class="lk-meta-label"><?= t('Child cards: %d', $childrenTotal) ?></span>
                     </span>
                 <?php endif; ?>
+            </div>
+        <?php endif; ?>
+        <?php if ($shownCustomFields !== []): ?>
+            <div class="lk-card-custom-fields" aria-label="<?= $lkA('Custom fields') ?>">
+                <?php foreach ($shownCustomFields as $shownCustomField): ?>
+                    <div class="lk-card-custom" data-custom-field="<?= $lkE($shownCustomField['key']) ?>" title="<?= $lkE($shownCustomField['label'] . ': ' . $shownCustomField['display']) ?>">
+                        <span class="lk-card-custom-label"><?= $lkE($shownCustomField['label']) ?></span>
+                        <span class="lk-card-custom-value"><?= $lkE($shownCustomField['display']) ?></span>
+                    </div>
+                <?php endforeach; ?>
             </div>
         <?php endif; ?>
         <?php if ($lkCanWrite): ?>

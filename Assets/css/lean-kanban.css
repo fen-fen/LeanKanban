@@ -1855,6 +1855,83 @@ a.lk-parent-ref-title:hover {
     font-weight: 600;
 }
 
+.lk-meta-chip--date {
+    max-width: 100%;
+    padding: 1px 5px;
+    border: 1px solid color-mix(in srgb, var(--lk-border) 66%, transparent);
+    border-radius: 6px;
+    background: color-mix(in srgb, var(--lk-fg) 2.5%, transparent);
+}
+
+.lk-meta-chip--date .lk-meta-label {
+    max-width: none;
+    overflow: visible;
+    text-overflow: clip;
+}
+
+.lk-meta-prefix {
+    font-weight: 700;
+    opacity: .78;
+}
+
+.lk-meta-chip--due {
+    border-color: color-mix(in srgb, var(--lk-primary) 26%, var(--lk-border));
+    background: color-mix(in srgb, var(--lk-primary) 8%, var(--lk-card-bg));
+    color: var(--lk-accent-ink);
+    font-weight: 600;
+}
+
+.lk-meta-chip--due.is-overdue {
+    border-color: color-mix(in srgb, var(--lk-danger) 34%, var(--lk-border));
+    background: color-mix(in srgb, var(--lk-danger) 10%, var(--lk-card-bg));
+    color: var(--lk-danger-text);
+}
+
+.lk-card-custom-fields {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    margin-top: 2px;
+    padding: 5px 7px;
+    border: 1px solid color-mix(in srgb, var(--lk-border) 58%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--lk-primary) 3.5%, transparent);
+}
+
+.lk-card-custom {
+    display: flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    font-size: 10.5px;
+    line-height: 1.45;
+}
+
+.lk-card-custom-label {
+    flex: 0 0 auto;
+    max-width: 46%;
+    overflow: hidden;
+    color: var(--lk-muted-fg);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.lk-card-custom-label::after {
+    content: ":";
+    margin-left: 1px;
+}
+
+.lk-card-custom-value {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--lk-fg);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .lk-avatar {
     flex: none;
     display: inline-flex;
@@ -2515,6 +2592,78 @@ body.lk-is-dragging .lk-card:not(.is-drag-origin) {
     margin-top: 3px;
     padding-top: 12px;
     border-top: 1px solid color-mix(in srgb, var(--lk-border) 46%, transparent);
+}
+
+.lk-schedule-help {
+    margin: -5px 0 12px;
+}
+
+.lk-meta-fields {
+    margin: 1px 0 12px;
+    padding-top: 11px;
+    border-top: 1px dashed color-mix(in srgb, var(--lk-border) 70%, transparent);
+}
+
+.lk-meta-fields-title {
+    display: flex;
+    align-items: center;
+    gap: 5px;
+    margin: 0 0 9px;
+    color: var(--lk-muted-fg);
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: .08em;
+    line-height: 1.4;
+    text-transform: uppercase;
+}
+
+.lk-meta-field {
+    margin-bottom: 10px;
+}
+
+.lk-meta-options {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    padding: 2px 0;
+}
+
+.lk-meta-option {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: var(--lk-fg);
+    cursor: pointer;
+    font-size: 12.5px;
+    line-height: 1.5;
+}
+
+.lk-meta-option input {
+    margin: 0;
+    accent-color: var(--lk-primary);
+}
+
+.lk-meta-input-affix {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.lk-meta-input-affix > span {
+    flex: none;
+    color: var(--lk-muted-fg);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.lk-meta-input-affix .lk-input {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.lk-app .lk-textarea.lk-meta-textarea {
+    min-height: 58px;
 }
 
 .lk-confirm-body {
