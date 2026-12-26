@@ -267,7 +267,21 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
     $dueLabel = $due > 0 ? $lkCardDateLabel($due) : '';
     $dueInput = $lkCardDateInput($due);
     $isDoneColumn = isset($lkDoneColumnIds[$columnId]);
-    $isOverdue = $due > 0 && ! $isDoneColumn && $due < strtotime('today');
+    // A date-only due value (midnight) is due through the end of that calendar
+    // day, matching Kanboard's date convention. Timed values are due at their
+    // exact minute. This gives date-only cards the same overdue day as before
+    // while letting timed deadlines become overdue right after their time.
+    $dueHasTime = $due > 0 && date('Hi', $due) !== '0000';
+    $dueDeadline = $due > 0 ? ($dueHasTime ? $due : strtotime('tomorrow', $due) - 1) : 0;
+    $dueNow = time();
+    $isOverdue = $dueDeadline > 0 && ! $isDoneColumn && $dueDeadline < $dueNow;
+    $dueSecondsLeft = $dueDeadline > 0 && ! $isDoneColumn ? $dueDeadline - $dueNow : 0;
+    $isDueSoon = ! $isOverdue && $dueSecondsLeft > 0 && $dueSecondsLeft <= 2 * 86400;
+    $dueDaysLeft = $isDueSoon ? max(1, (int) ceil($dueSecondsLeft / 86400)) : 0;
+    $dueState = $isOverdue ? 'overdue' : ($isDueSoon ? 'due-soon' : '');
+    $dueBadgeLabel = $isOverdue
+        ? t('Overdue')
+        : ($isDueSoon ? t('Due soon · %d days left', $dueDaysLeft) : '');
 
     $metaValues = is_array($task['meta_values'] ?? null) ? $task['meta_values'] : [];
     $shownCustomFields = [];
@@ -338,7 +352,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
 
     ob_start();
     ?>
-    <article class="lk-card lk-card--<?= $kind ?>"
+    <article class="lk-card lk-card--<?= $kind ?><?= $dueState !== '' ? ' is-' . $dueState : '' ?>"
              data-task-id="<?= $taskId ?>"
              data-card-kind="<?= $kind ?>"
              data-parent-id="<?= $parentId ?>"
@@ -354,6 +368,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
              data-date-due="<?= $due > 0 ? $due : '' ?>"
              data-date-started-input="<?= $lkE($startedInput) ?>"
              data-date-due-input="<?= $lkE($dueInput) ?>"
+             data-due-state="<?= $dueState ?>"
              data-custom-fields="<?= $lkE($metaEditJson) ?>"
              data-progress="<?= $lkProgress ?>"
              data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>"
@@ -364,6 +379,12 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
             <span class="lk-card-id">#<?= $taskId ?></span>
             <?php if ($colorId !== ''): ?>
                 <span class="lk-card-color" data-color="<?= $lkE($colorId) ?>" title="<?= $lkA('Task color: %s', $colorLabel) ?>" aria-hidden="true"></span>
+            <?php endif; ?>
+            <?php if ($dueState !== ''): ?>
+                <span class="lk-card-due-badge lk-card-due-badge--<?= $dueState ?>" data-due-badge="<?= $dueState ?>">
+                    <i class="fa <?= $isOverdue ? 'fa-exclamation-circle' : 'fa-clock-o' ?>" aria-hidden="true"></i>
+                    <span><?= $lkE($dueBadgeLabel) ?></span>
+                </span>
             <?php endif; ?>
             <?php if ($lkCanWrite): ?>
                 <span class="lk-card-grip" title="<?= $lkA('Drag to move card') ?>" aria-hidden="true"><i class="fa fa-arrows" aria-hidden="true"></i></span>
@@ -405,9 +426,9 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                     </span>
                 <?php endif; ?>
                 <?php if ($due > 0): ?>
-                    <span class="lk-meta-chip lk-meta-chip--date lk-meta-chip--due<?= $isOverdue ? ' is-overdue' : '' ?>" data-date-field="date_due" title="<?= $isOverdue ? $lkA('Overdue · Due date: %s', $dueLabel) : $lkA('Due date: %s', $dueLabel) ?>">
+                    <span class="lk-meta-chip lk-meta-chip--date lk-meta-chip--due<?= $dueState !== '' ? ' is-' . $dueState : '' ?>" data-date-field="date_due" data-due-state="<?= $dueState ?>" title="<?= $isOverdue ? $lkA('Overdue · Due date: %s', $dueLabel) : $lkA('Due date: %s', $dueLabel) ?>">
                         <i class="fa fa-calendar-o" aria-hidden="true"></i>
-                        <span class="lk-meta-label"><span class="lk-meta-prefix"><?= t('Due') ?></span> <?= $lkE($dueLabel) ?><?= $isOverdue ? ' · ' . t('Overdue') : '' ?></span>
+                        <span class="lk-meta-label"><span class="lk-meta-prefix"><?= t('Due') ?></span> <?= $lkE($dueLabel) ?></span>
                     </span>
                 <?php endif; ?>
                 <?php if ($nbSubtasks > 0): ?>

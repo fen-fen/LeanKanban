@@ -506,5 +506,7 @@ return [
     '%s has an invalid value' => '%s 的值无效',
     'This field is required' => '此项必填',
     'Failed to save card custom fields. Please try again.' => '保存卡片自定义字段失败，请重试。',
+    // v1.2.9: due-soon and overdue card state
+    'Due soon · %d days left' => '临期 · 还剩 %d 天',
     'Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.' => '精益看板：横向泳道（大任务）→ 父卡片 → 子卡片；支持独立左右移动、进度与评论、归档/恢复（归档成果可按大任务收起/展开）、将已完成的父卡片与子卡片归档到归档页、管理员删除大任务（级联删除卡片）以及含子卡片的时间统计。',
 ];

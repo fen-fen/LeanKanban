@@ -468,5 +468,7 @@ return [
     '%s has an invalid value' => '%s has an invalid value',
     'This field is required' => 'This field is required',
     'Failed to save card custom fields. Please try again.' => 'Failed to save card custom fields. Please try again.',
+    // v1.2.9: due-soon and overdue card state
+    'Due soon · %d days left' => 'Due in %d days',
     'Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.' => 'Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.',
 ];

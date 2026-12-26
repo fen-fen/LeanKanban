@@ -117,7 +117,7 @@ class Plugin extends Base
      */
     public function getPluginVersion()
     {
-        return '1.2.8';
+        return '1.2.9';
     }
 
     /**

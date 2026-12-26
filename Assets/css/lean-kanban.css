@@ -1624,6 +1624,72 @@ a.lk-parent-ref-title:hover {
     background: color-mix(in srgb, var(--lk-accent) 5%, var(--lk-card-bg));
 }
 
+/* v1.2.9: deadline states. Due-soon (within 48h) and overdue cards get an
+   unmistakable red frame, soft tint, red rail and shadow; the date text itself
+   stays on the neutral card surface so red-on-red never hurts readability. */
+.lk-card.is-due-soon:not(.is-drag-origin),
+.lk-card.is-overdue:not(.is-drag-origin) {
+    border: 2px solid color-mix(in srgb, var(--lk-danger) 60%, var(--lk-border));
+    background:
+        linear-gradient(150deg,
+            color-mix(in srgb, var(--lk-danger) 8%, var(--lk-card-bg)),
+            var(--lk-card-bg) 62%);
+    box-shadow:
+        0 1px 2px rgba(2, 8, 20, .06),
+        0 10px 24px -16px color-mix(in srgb, var(--lk-danger) 60%, transparent);
+}
+
+.lk-card.is-overdue:not(.is-drag-origin) {
+    border-color: color-mix(in srgb, var(--lk-danger) 82%, var(--lk-border));
+    background:
+        linear-gradient(150deg,
+            color-mix(in srgb, var(--lk-danger) 13%, var(--lk-card-bg)),
+            var(--lk-card-bg) 64%);
+    box-shadow:
+        0 1px 2px rgba(2, 8, 20, .07),
+        0 12px 26px -16px color-mix(in srgb, var(--lk-danger) 70%, transparent);
+}
+
+.lk-card.is-due-soon:not(.is-drag-origin) {
+    animation: lk-due-card-pulse 1.4s var(--lk-ease) 1;
+}
+
+.lk-card.is-due-soon > .lk-card-rail,
+.lk-card.is-overdue > .lk-card-rail {
+    width: 4px;
+    background: linear-gradient(180deg,
+        var(--lk-danger),
+        color-mix(in srgb, var(--lk-danger) 46%, transparent));
+}
+
+.lk-app[data-can-write="1"] .lk-card.is-due-soon:not(.is-drag-origin):hover,
+.lk-app[data-can-write="1"] .lk-card.is-overdue:not(.is-drag-origin):hover {
+    border-color: color-mix(in srgb, var(--lk-danger) 78%, var(--lk-border));
+    box-shadow:
+        0 1px 2px rgba(2, 8, 20, .07),
+        0 14px 28px -16px color-mix(in srgb, var(--lk-danger) 70%, transparent);
+}
+
+@keyframes lk-due-card-pulse {
+    0% {
+        box-shadow:
+            0 0 0 0 color-mix(in srgb, var(--lk-danger) 32%, transparent),
+            0 1px 2px rgba(2, 8, 20, .06),
+            0 10px 24px -16px color-mix(in srgb, var(--lk-danger) 60%, transparent);
+    }
+    55% {
+        box-shadow:
+            0 0 0 6px transparent,
+            0 1px 2px rgba(2, 8, 20, .06),
+            0 10px 24px -16px color-mix(in srgb, var(--lk-danger) 60%, transparent);
+    }
+    100% {
+        box-shadow:
+            0 1px 2px rgba(2, 8, 20, .06),
+            0 10px 24px -16px color-mix(in srgb, var(--lk-danger) 60%, transparent);
+    }
+}
+
 .lk-card-rail {
     position: absolute;
     left: 0;
@@ -1693,6 +1759,33 @@ a.lk-parent-ref-title:hover {
     border-radius: 50%;
     background: var(--lk-color-dot, var(--lk-muted-fg));
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--lk-fg) 14%, transparent);
+}
+
+.lk-card-due-badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    max-width: 100%;
+    padding: 2px 7px;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--lk-danger);
+    color: var(--lk-danger-fg);
+    font-size: 9.5px;
+    font-weight: 750;
+    line-height: 1.45;
+    letter-spacing: .01em;
+    white-space: nowrap;
+    pointer-events: none;
+}
+
+.lk-card-due-badge .fa {
+    font-size: 9px;
+}
+
+.lk-card-due-badge--overdue {
+    background: color-mix(in srgb, var(--lk-danger) 88%, #000000);
 }
 
 .lk-card-grip {
@@ -1881,10 +1974,12 @@ a.lk-parent-ref-title:hover {
     font-weight: 600;
 }
 
+.lk-meta-chip--due.is-due-soon,
 .lk-meta-chip--due.is-overdue {
-    border-color: color-mix(in srgb, var(--lk-danger) 34%, var(--lk-border));
-    background: color-mix(in srgb, var(--lk-danger) 10%, var(--lk-card-bg));
+    border-color: color-mix(in srgb, var(--lk-danger) 68%, var(--lk-border));
+    background: transparent;
     color: var(--lk-danger-text);
+    font-weight: 700;
 }
 
 .lk-card-custom-fields {
