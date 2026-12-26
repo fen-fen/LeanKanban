@@ -101,7 +101,7 @@ class Plugin extends Base
      */
     public function getPluginDescription()
     {
-        return t('Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), administrator big-task deletion with cascading card removal, and time analytics that include child cards.');
+        return t('Lean Kanban: horizontal swimlanes (big tasks) → parent cards → child cards; supports independent left/right movement, progress and comments, archive/restore (collapse/expand archived results per big task), archiving completed parent and child cards to the archive, administrator big-task deletion with cascading card removal, and time analytics that include child cards.');
     }
 
     /**
@@ -117,7 +117,7 @@ class Plugin extends Base
      */
     public function getPluginVersion()
     {
-        return '1.2.3';
+        return '1.2.7';
     }
 
     /**

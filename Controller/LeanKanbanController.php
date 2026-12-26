@@ -13,9 +13,10 @@ use Kanboard\Model\TaskModel;
  *
  * Read actions: show (full page), board (HTML partial) and archive (full page).
  * Write actions (POST + AJAX + reusable CSRF token): createLane, updateLane,
- * deleteLane, createParent, createChild, moveCard, unlinkChild, updateProgress,
- * addComment, archiveLane. restoreLane is a regular form POST (+ reusable CSRF)
- * with flash + redirect.
+ * moveLane, deleteLane, createParent, createChild, updateCard, moveCard,
+ * unlinkChild, updateProgress, addComment, archiveLane, archiveCard.
+ * restoreLane and restoreCard are
+ * regular form POSTs (+ reusable CSRF) with flash + redirect.
  *
  * Every URL generated for this controller carries project_id and plugin in the
  * query string: ProjectAuthorizationMiddleware only reads project_id from GET.
@@ -69,6 +70,7 @@ class LeanKanbanController extends BaseController
             'project' => $project,
             'title' => $project['name'].' · '.t('Big task archive'),
             'archive' => $this->leanKanbanModel->getArchiveData($projectId),
+            'card_archive' => $this->leanKanbanModel->getArchivedCardData($projectId),
             'can_write' => $this->canWrite($projectId),
             'can_delete' => $this->canDeleteLanes(),
             'csrf_token' => $this->token->getReusableCSRFToken(),
@@ -250,6 +252,75 @@ class LeanKanbanController extends BaseController
     }
 
     /**
+     * Reorder a big task (swimlane) among the active lanes of the project.
+     *
+     * POST + AJAX + reusable CSRF. Fields: swimlane_id, position (1-based
+     * target index among the active lanes). The native swimlanes.position
+     * column is rewritten in one transaction by LeanKanbanModel::moveLane().
+     */
+    public function moveLane(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $position = $this->getInt('position');
+
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            $this->fail(t('Big task not found in the current project.'), 404);
+            return;
+        }
+
+        if (! $this->isActiveValue($swimlane['is_active'] ?? false)) {
+            $this->fail(t('Archived big tasks cannot be reordered. Restore the big task first.'), 409);
+            return;
+        }
+
+        if ($position < 1) {
+            $this->fail(t('Invalid target position for the big task.'), 400);
+            return;
+        }
+
+        try {
+            $result = $this->leanKanbanModel->moveLane($projectId, $swimlaneId, $position);
+        } catch (\Throwable $e) {
+            $this->logFailure('moveLane', $e);
+            $result = ['ok' => false, 'code' => 'error'];
+        }
+
+        if (empty($result['ok'])) {
+            $code = (string) ($result['code'] ?? 'error');
+
+            if ($code === 'not_found') {
+                $this->fail(t('Big task not found in the current project.'), 404);
+            } elseif ($code === 'inactive') {
+                $this->fail(t('Archived big tasks cannot be reordered. Restore the big task first.'), 409);
+            } elseif ($code === 'invalid_position') {
+                $this->fail(t('Invalid target position for the big task.'), 400);
+            } else {
+                $this->fail(t('Failed to reorder big tasks. Refresh the board and try again.'), 500);
+            }
+            return;
+        }
+
+        $changed = ! empty($result['changed']);
+        $newPosition = (int) $result['position'];
+
+        $this->respondJson([
+            'ok' => true,
+            'changed' => $changed,
+            'lane_id' => $swimlaneId,
+            'position' => $newPosition,
+            'order' => array_values(array_map('intval', (array) ($result['order'] ?? []))),
+            'message' => $changed
+                ? e('Moved big task "%s" to position %d', (string) $swimlane['name'], $newPosition)
+                : t('The big task is already at this position.'),
+        ]);
+    }
+
+    /**
      * Create a top-level parent card ("父卡片") in a lane/column.
      */
     public function createParent(): void
@@ -282,6 +353,13 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        $tagResult = $this->readCardTags($project);
+        if (! empty($tagResult['errors'])) {
+            $this->failValidation($tagResult['errors']);
+            return;
+        }
+        $tagNames = $tagResult['names'];
+
         try {
             $allowed = $this->helper->projectRole->canCreateTaskInColumn($projectId, $columnId);
         } catch (\Throwable $e) {
@@ -302,6 +380,7 @@ class LeanKanbanController extends BaseController
                 'title' => $title,
                 'description' => $description,
                 'color_id' => $colorId,
+                'tags' => $tagNames,
             ]);
         } catch (\Throwable $e) {
             $this->logFailure('createParent', $e);
@@ -317,6 +396,7 @@ class LeanKanbanController extends BaseController
         $this->respondJson([
             'ok' => true,
             'task_id' => $taskId,
+            'tags' => $tagNames,
             'message' => t('Parent card created'),
         ]);
     }
@@ -368,6 +448,13 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        $tagResult = $this->readCardTags($project);
+        if (! empty($tagResult['errors'])) {
+            $this->failValidation($tagResult['errors']);
+            return;
+        }
+        $tagNames = $tagResult['names'];
+
         // The child inherits the parent's current lane and column.
         $columnId = (int) $parent['column_id'];
         $swimlaneId = (int) $parent['swimlane_id'];
@@ -403,6 +490,7 @@ class LeanKanbanController extends BaseController
                 'title' => $title,
                 'description' => $description,
                 'color_id' => $colorId,
+                'tags' => $tagNames,
             ]);
         } catch (\Throwable $e) {
             $this->logFailure('createChild', $e);
@@ -427,7 +515,102 @@ class LeanKanbanController extends BaseController
             'ok' => true,
             'task_id' => $childId,
             'parent_task_id' => $parentTaskId,
+            'tags' => $tagNames,
             'message' => t('Child card created'),
+        ]);
+    }
+
+    /**
+     * Update a parent/child card's content from the board: title, description,
+     * color and tags. Column, swimlane, position, parent-child links, progress
+     * and comments are intentionally untouched.
+     *
+     * POST + AJAX + reusable CSRF. Fields: task_id, title, description,
+     * color_id and tags[] (names of existing assignable project tags).
+     */
+    public function updateCard(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('Card not found in the current project.'), 404);
+            return;
+        }
+
+        if (! $this->isActiveValue($task['is_active'] ?? false)) {
+            $this->fail(t('Closed or archived cards cannot be edited.'), 409);
+            return;
+        }
+
+        $laneId = (int) ($task['swimlane_id'] ?? 0);
+        $lane = $laneId > 0 ? $this->swimlaneModel->getById($laneId) : null;
+        if (empty($lane)
+            || (int) $lane['project_id'] !== $projectId
+            || ! $this->isActiveValue($lane['is_active'] ?? false)
+        ) {
+            $this->fail(t('Archived big tasks cannot be edited. Restore the big task first.'), 409);
+            return;
+        }
+
+        $title = $this->trimText($this->getString('title'));
+        $description = $this->getString('description');
+        $colorId = $this->resolveColorId();
+
+        $kind = $this->leanKanbanModel->isChild($taskId) ? 'child' : 'parent';
+        $errors = $this->validateCardInput($kind, $title, $description);
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        $tagResult = $this->readCardTags($project);
+        if (! empty($tagResult['errors'])) {
+            $this->failValidation($tagResult['errors']);
+            return;
+        }
+        $tagNames = $tagResult['names'];
+
+        try {
+            $allowed = $this->helper->projectRole->canUpdateTask($task);
+        } catch (\Throwable $e) {
+            $this->logFailure('updateCard', $e);
+            $allowed = false;
+        }
+
+        if (! $allowed) {
+            $this->fail(t('You do not have permission to edit this card.'), 403);
+            return;
+        }
+
+        try {
+            $updated = $this->taskModificationModel->update([
+                'id' => $taskId,
+                'project_id' => $projectId,
+                'title' => $title,
+                'description' => $description,
+                'color_id' => $colorId,
+                'tags' => $tagNames,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logFailure('updateCard', $e);
+            $updated = false;
+        }
+
+        if (! $updated) {
+            $this->fail(t('Failed to update the card. Refresh the board and try again.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'card_kind' => $kind,
+            'tags' => $tagNames,
+            'message' => e('Updated card "%s"', $title),
         ]);
     }
 
@@ -530,8 +713,8 @@ class LeanKanbanController extends BaseController
             return;
         }
 
-        // Entering the last column => progress 100; leaving it removes an
-        // explicit 100 override again. Never let a progress write fail the move.
+        // Entering the done column => progress 100. Moving to any other column
+        // never recalculates progress. Never let a progress write fail the move.
         try {
             $this->leanKanbanModel->syncProgressAfterMove(
                 $projectId,
@@ -790,6 +973,169 @@ class LeanKanbanController extends BaseController
     }
 
     /**
+     * Archive one completed parent/child card ("卡片归档").
+     *
+     * Both parent cards and child cards are supported; a card is eligible only
+     * while it is active, its big task is active and it sits in a done column.
+     * Native task status is used (is_active=0 + archive metadata), so progress,
+     * links and comments stay untouched. Archiving a parent card does not
+     * archive its active child cards (they keep the "archived parent" bar).
+     */
+    public function archiveCard(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('Card not found in the current project.'), 404);
+            return;
+        }
+
+        try {
+            $allowed = $this->helper->projectRole->canChangeTaskStatusInColumn(
+                $projectId,
+                (int) $task['column_id']
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveCard', $e);
+            $allowed = false;
+        }
+
+        if (! $allowed) {
+            $this->fail(t('You do not have permission to archive this card.'), 403);
+            return;
+        }
+
+        try {
+            $eligibility = $this->leanKanbanModel->getCardArchiveEligibility($projectId, $taskId);
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveCard', $e);
+            $eligibility = ['eligible' => false, 'reason' => 'not_done', 'card_kind' => ''];
+        }
+
+        if (empty($eligibility['eligible'])) {
+            $reason = (string) ($eligibility['reason'] ?? '');
+
+            if ($reason === 'archived') {
+                $this->fail(t('This card is already archived. Refresh the board and try again.'), 409);
+                return;
+            }
+
+            if ($reason === 'lane_archived') {
+                $this->fail(t('This big task is archived; restore the big task before archiving its cards.'), 409);
+                return;
+            }
+
+            $this->fail(e('Only cards in the "Done" column can be archived. Move the card to the "Done" column first.'), 409);
+            return;
+        }
+
+        try {
+            $archived = $this->leanKanbanModel->archiveCard(
+                $projectId,
+                $taskId,
+                (int) $this->userSession->getId()
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveCard', $e);
+            $archived = false;
+        }
+
+        if (! $archived) {
+            $this->fail(t('Failed to archive the card. Please try again later.'), 500);
+            return;
+        }
+
+        $cardArchiveCount = 0;
+        try {
+            $cardData = $this->leanKanbanModel->getArchivedCardData($projectId);
+            $cardArchiveCount = (int) ($cardData['totals']['cards'] ?? 0);
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveCard', $e);
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'card_kind' => (string) ($eligibility['card_kind'] ?? ''),
+            'card_archive_count' => $cardArchiveCount,
+            'message' => e('Archived card "%s"', (string) $task['title']),
+        ]);
+    }
+
+    /**
+     * Restore an archived parent/child card from the archive page.
+     *
+     * Regular form POST (not AJAX): reusable CSRF from the POST body, flash
+     * message and 302 redirect to the board on success. The card returns to the
+     * column/position it had when archived. Cards of an archived big task
+     * cannot be restored individually: restore the big task first.
+     */
+    public function restoreCard(): void
+    {
+        $this->checkReusableCSRFParam();
+
+        if (! $this->request->isPost()) {
+            throw new AccessForbiddenException();
+        }
+
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $archiveUrl = $this->helper->url->to('LeanKanbanController', 'archive', [
+            'project_id' => $projectId,
+            'plugin' => self::PLUGIN,
+        ]);
+        $showUrl = $this->helper->url->to('LeanKanbanController', 'show', [
+            'project_id' => $projectId,
+            'plugin' => self::PLUGIN,
+        ]);
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->response->html($this->helper->layout->app('app/notfound', [
+                'title' => t('Page not found'),
+                'no_layout' => false,
+            ]), 404);
+            return;
+        }
+
+        try {
+            $allowed = $this->helper->projectRole->canChangeTaskStatusInColumn(
+                $projectId,
+                (int) $task['column_id']
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('restoreCard', $e);
+            $allowed = false;
+        }
+
+        if (! $allowed) {
+            throw new AccessForbiddenException();
+        }
+
+        try {
+            $restored = $this->leanKanbanModel->restoreCard($projectId, $taskId);
+        } catch (\Throwable $e) {
+            $this->logFailure('restoreCard', $e);
+            $restored = false;
+        }
+
+        if (! $restored) {
+            $this->flash->failure(t('Failed to restore the card. If its big task is archived, restore the big task first.'));
+            $this->response->redirect($archiveUrl);
+            return;
+        }
+
+        $this->flash->success(e('Restored card "%s"', (string) $task['title']));
+        $this->response->redirect($showUrl);
+    }
+
+    /**
      * Restore an archived lane from the archive page.
      *
      * Regular form POST (not AJAX): reusable CSRF from the POST body, flash
@@ -882,7 +1228,115 @@ class LeanKanbanController extends BaseController
             'can_delete' => $this->canDeleteLanes(),
             'csrf_token' => $this->token->getReusableCSRFToken(),
             'urls' => $this->buildUrls($projectId),
+            'project_tags' => $this->getProjectTagNames($project),
         ];
+    }
+
+    /**
+     * Tag names assignable to cards of the project (project tags plus optional
+     * global tags, matching Kanboard's native tag field). De-duplicated.
+     *
+     * @param  array $project
+     * @return string[]
+     */
+    private function getProjectTagNames(array $project): array
+    {
+        $projectId = (int) ($project['id'] ?? 0);
+        $includeGlobal = ! array_key_exists('enable_global_tags', $project)
+            || $this->isActiveValue($project['enable_global_tags']);
+
+        try {
+            $tags = $this->tagModel->getAssignableList($projectId, $includeGlobal);
+        } catch (\Throwable $e) {
+            $this->logFailure('projectTags', $e);
+            return [];
+        }
+
+        $names = [];
+        $seen = [];
+        foreach ((array) $tags as $name) {
+            $name = $this->trimText((string) $name);
+            if ($name === '') {
+                continue;
+            }
+            $key = function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $names[] = $name;
+        }
+
+        return $names;
+    }
+
+    /**
+     * Read the tags posted for a card (`tags[]` checkbox names).
+     *
+     * Only tags that already exist for the project (project tags plus the
+     * enabled global tags, i.e. the options offered by getProjectTagNames())
+     * are accepted. Names are trimmed, matched case-insensitively and
+     * de-duplicated. Unknown names are rejected instead of creating new tags:
+     * new tags are added from Kanboard's native task details page only.
+     *
+     * @param  array $project
+     * @return array{names:string[],errors:array<string,string[]>}
+     */
+    private function readCardTags(array $project): array
+    {
+        $selected = $this->request->getRawValue('tags');
+        $names = [];
+
+        if (is_array($selected)) {
+            foreach ($selected as $value) {
+                if (is_string($value)) {
+                    $names[] = $value;
+                }
+            }
+        } elseif (is_string($selected) && $selected !== '') {
+            $names[] = $selected;
+        }
+
+        $assignable = [];
+        foreach ($this->getProjectTagNames($project) as $existingName) {
+            $assignable[$this->tagKey($existingName)] = $existingName;
+        }
+
+        $errors = [];
+        $clean = [];
+        $seen = [];
+
+        foreach ($names as $name) {
+            $name = $this->trimText((string) $name);
+            if ($name === '') {
+                continue;
+            }
+
+            $key = $this->tagKey($name);
+            if (! isset($assignable[$key])) {
+                $errors['tags'] = [t('Choose only existing project tags. Add tags on the task details page first.')];
+                break;
+            }
+
+            if (isset($seen[$key])) {
+                continue;
+            }
+            $seen[$key] = true;
+            $clean[] = $assignable[$key];
+        }
+
+        return ['names' => $errors === [] ? $clean : [], 'errors' => $errors];
+    }
+
+    /**
+     * Case-insensitive comparison key for a tag name.
+     *
+     * @param  string $name
+     * @return string
+     */
+    private function tagKey(string $name): string
+    {
+        return function_exists('mb_strtolower') ? mb_strtolower($name, 'UTF-8') : strtolower($name);
     }
 
     /**
@@ -935,15 +1389,19 @@ class LeanKanbanController extends BaseController
             'archive' => $url('archive'),
             'create_lane' => $url('createLane'),
             'update_lane' => $url('updateLane'),
+            'move_lane' => $url('moveLane'),
             'delete_lane' => $url('deleteLane'),
             'create_parent' => $url('createParent'),
             'create_child' => $url('createChild'),
+            'update_card' => $url('updateCard'),
             'move_card' => $url('moveCard'),
             'unlink_child' => $url('unlinkChild'),
             'update_progress' => $url('updateProgress'),
             'add_comment' => $url('addComment'),
             'archive_lane' => $url('archiveLane'),
             'restore_lane' => $url('restoreLane'),
+            'archive_card' => $url('archiveCard'),
+            'restore_card' => $url('restoreCard'),
         ];
     }
 

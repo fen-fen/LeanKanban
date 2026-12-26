@@ -43,6 +43,23 @@ $lkRestoreUrl = $lkUrl('restore_lane');
 if ($lkRestoreUrl === '') {
     $lkRestoreUrl = (string) $this->url->to('LeanKanbanController', 'restoreLane', ['project_id' => $lkProjectId, 'plugin' => 'LeanKanban']);
 }
+$lkCardArchive = is_array($card_archive ?? null) ? $card_archive : [];
+$lkArchivedCardLanes = is_array($lkCardArchive['lanes'] ?? null) ? $lkCardArchive['lanes'] : [];
+$lkArchivedCardTotals = is_array($lkCardArchive['totals'] ?? null) ? $lkCardArchive['totals'] : [];
+$lkArchivedCardTotal = $lkNum($lkArchivedCardTotals['cards'] ?? 0);
+$lkArchivedCardParents = $lkNum($lkArchivedCardTotals['parents'] ?? 0);
+$lkArchivedCardChildren = $lkNum($lkArchivedCardTotals['children'] ?? 0);
+if ($lkArchivedCardTotal === 0 && $lkArchivedCardLanes !== []) {
+    foreach ($lkArchivedCardLanes as $lkArchivedCardLaneProbe) {
+        if (is_array($lkArchivedCardLaneProbe)) {
+            $lkArchivedCardTotal += count(is_array($lkArchivedCardLaneProbe['cards'] ?? null) ? $lkArchivedCardLaneProbe['cards'] : []);
+        }
+    }
+}
+$lkRestoreCardUrl = $lkUrl('restore_card');
+if ($lkRestoreCardUrl === '') {
+    $lkRestoreCardUrl = (string) $this->url->to('LeanKanbanController', 'restoreCard', ['project_id' => $lkProjectId, 'plugin' => 'LeanKanban']);
+}
 $lkTaskUrl = function ($taskId): string {
     return $this->url->href('TaskViewController', 'show', ['task_id' => (int) $taskId]);
 };
@@ -215,6 +232,7 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
      data-can-delete="<?= $lkCanDelete ? '1' : '0' ?>"
      data-delete-lane-url="<?= $lkE($lkUrl('delete_lane')) ?>"
      data-archive-lanes="<?= count($lkLanes) ?>"
+     data-archive-cards="<?= $lkArchivedCardTotal ?>"
      data-lk-i18n="<?= $lkE($lkI18nJson) ?>">
 
     <header class="lk-archive-head">
@@ -268,7 +286,7 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
         </div>
     <?php endif; ?>
 
-    <?php if ($lkLanes === []): ?>
+    <?php if ($lkLanes === [] && $lkArchivedCardTotal === 0): ?>
         <div class="lk-archive-empty">
             <span class="lk-archive-empty-art" aria-hidden="true"><i class="fa fa-archive"></i></span>
             <p class="lk-archive-empty-kicker"><?= t('The archive is empty') ?></p>
@@ -460,6 +478,123 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
             <?php endforeach; ?>
         </div>
     <?php endif; ?>
+
+    <?php /* ── 已归档卡片（活动大任务内被归档的父/子卡片） ───────────────────── */ ?>
+    <section class="lk-card-archive" id="lk-card-archive" aria-labelledby="lk-card-archive-title" data-archived-card-count="<?= $lkArchivedCardTotal ?>" data-archived-parents="<?= $lkArchivedCardParents ?>" data-archived-children="<?= $lkArchivedCardChildren ?>">
+        <header class="lk-card-archive-head">
+            <div class="lk-card-archive-copy">
+                <p class="lk-card-archive-kicker"><span class="lk-card-archive-kicker-mark" aria-hidden="true"></span><?= t('Card archive') ?></p>
+                <h2 class="lk-card-archive-title" id="lk-card-archive-title">
+                    <i class="fa fa-archive" aria-hidden="true"></i>
+                    <?= t('Archived cards') ?>
+                    <span class="lk-card-archive-total"><?= $lkArchivedCardTotal ?></span>
+                </h2>
+                <p class="lk-card-archive-sub"><?= t('Cards archived from active big tasks stay hidden on the board. Restoring a card returns it to its original column; its parent-child links, progress, and comments stay unchanged.') ?></p>
+            </div>
+        </header>
+
+        <?php if ($lkArchivedCardTotal === 0): ?>
+            <p class="lk-card-archive-empty"><i class="fa fa-inbox" aria-hidden="true"></i><span><?= t('No archived cards yet. Use the archive button on a completed card in the "Done" column to move it here.') ?></span></p>
+        <?php else: ?>
+            <div class="lk-card-archive-groups">
+                <?php foreach ($lkArchivedCardLanes as $lkCardLaneIndex => $lkCardLane): ?>
+                    <?php
+                    if (! is_array($lkCardLane)) {
+                        continue;
+                    }
+                    $lkCardLaneId = (int) ($lkCardLane['id'] ?? 0);
+                    $lkCardLaneName = trim((string) ($lkCardLane['name'] ?? ''));
+                    if ($lkCardLaneName === '') {
+                        $lkCardLaneName = t('(Untitled big task)');
+                    }
+                    $lkCardLaneCards = is_array($lkCardLane['cards'] ?? null) ? $lkCardLane['cards'] : [];
+                    $lkCardLaneCount = count($lkCardLaneCards);
+                    $lkCardLaneAccent = (int) ($lkCardLane['accent'] ?? ($lkCardLaneIndex % 6));
+                    $lkCardLaneAccent = (($lkCardLaneAccent % 6) + 6) % 6;
+                    ?>
+                    <section class="lk-card-archive-lane" data-accent="<?= $lkCardLaneAccent ?>" data-swimlane-id="<?= $lkCardLaneId ?>" data-archived-card-count="<?= $lkCardLaneCount ?>" aria-label="<?= $lkA('Archived cards in "%s"', $lkCardLaneName) ?>">
+                        <header class="lk-card-archive-lane-head">
+                            <h3 class="lk-card-archive-lane-title">
+                                <span class="lk-card-archive-lane-dot" aria-hidden="true"></span>
+                                <span><?= $lkE($lkCardLaneName) ?></span>
+                                <span class="lk-card-archive-lane-id">#<?= $lkCardLaneId ?></span>
+                            </h3>
+                            <span class="lk-card-archive-lane-count"><?= t('%d archived cards', $lkCardLaneCount) ?></span>
+                        </header>
+                        <ul class="lk-archived-card-list" role="list">
+                            <?php foreach ($lkCardLaneCards as $lkArchivedCard): ?>
+                                <?php
+                                if (! is_array($lkArchivedCard)) {
+                                    continue;
+                                }
+                                $lkArchCardId = (int) ($lkArchivedCard['id'] ?? 0);
+                                $lkArchCardTitle = trim((string) ($lkArchivedCard['title'] ?? ''));
+                                if ($lkArchCardTitle === '') {
+                                    $lkArchCardTitle = t('(Untitled task)');
+                                }
+                                $lkArchCardKind = (string) ($lkArchivedCard['kind'] ?? 'parent') === 'child' ? 'child' : 'parent';
+                                $lkArchCardParentId = (int) ($lkArchivedCard['parent_id'] ?? 0);
+                                $lkArchCardParentTitle = trim((string) ($lkArchivedCard['parent_title'] ?? ''));
+                                $lkArchCardDesc = $lkExcerpt($lkArchivedCard['description'] ?? '', 180);
+                                $lkArchCardColumn = trim((string) ($lkArchivedCard['column_name'] ?? ''));
+                                $lkArchCardArchivedAt = (int) ($lkArchivedCard['archived_at'] ?? 0);
+                                $lkArchCardArchivedLabel = $lkArchCardArchivedAt > 0 ? (string) $this->dt->datetime($lkArchCardArchivedAt) : '';
+                                $lkArchCardArchivedBy = trim((string) ($lkArchivedCard['archived_by_name'] ?? ''));
+                                $lkArchCardAssignee = trim((string) ($lkArchivedCard['assignee_name'] ?? ''));
+                                $lkArchCardComments = $lkNum($lkArchivedCard['nb_comments'] ?? 0);
+                                ?>
+                                <li class="lk-archived-card lk-archived-card--<?= $lkArchCardKind ?>" data-task-id="<?= $lkArchCardId ?>" data-card-kind="<?= $lkArchCardKind ?>">
+                                    <div class="lk-archived-card-main">
+                                        <div class="lk-archived-card-top">
+                                            <span class="lk-archived-card-id">#<?= $lkArchCardId ?></span>
+                                            <span class="lk-archived-card-kind"><?= $lkArchCardKind === 'child' ? t('Child card') : t('Parent card') ?></span>
+                                            <?php if ($lkArchCardKind === 'child' && $lkArchCardParentId > 0): ?>
+                                                <a class="lk-archived-card-parent" href="<?= $lkE($lkTaskUrl($lkArchCardParentId)) ?>" title="<?= $lkA('View parent card #%d: %s', $lkArchCardParentId, $lkArchCardParentTitle) ?>">
+                                                    <i class="fa fa-level-up" aria-hidden="true"></i><?= t('Parent card') ?> #<?= $lkArchCardParentId ?><?= $lkArchCardParentTitle !== '' ? ' · ' . $lkE($lkArchCardParentTitle) : '' ?>
+                                                </a>
+                                            <?php endif; ?>
+                                            <?php if ($lkArchCardColumn !== ''): ?>
+                                                <span class="lk-archived-card-chip"><i class="fa fa-columns" aria-hidden="true"></i><?= $lkE($lkArchCardColumn) ?></span>
+                                            <?php endif; ?>
+                                        </div>
+                                        <h4 class="lk-archived-card-title">
+                                            <a href="<?= $lkE($lkTaskUrl($lkArchCardId)) ?>" title="<?= $lkA('View card #%d: %s', $lkArchCardId, $lkArchCardTitle) ?>"><?= $lkE($lkArchCardTitle) ?></a>
+                                        </h4>
+                                        <?php if ($lkArchCardDesc !== ''): ?>
+                                            <p class="lk-archived-card-desc"><?= $lkE($lkArchCardDesc) ?></p>
+                                        <?php endif; ?>
+                                        <div class="lk-archived-card-meta">
+                                            <?php if ($lkArchCardArchivedLabel !== ''): ?>
+                                                <span class="lk-archived-card-meta-item"><i class="fa fa-clock-o" aria-hidden="true"></i><?= t('Archived on %s', $lkArchCardArchivedLabel) ?></span>
+                                            <?php endif; ?>
+                                            <?php if ($lkArchCardArchivedBy !== ''): ?>
+                                                <span class="lk-archived-card-meta-item"><i class="fa fa-user" aria-hidden="true"></i><?= t('Archived by: %s', $lkArchCardArchivedBy) ?></span>
+                                            <?php endif; ?>
+                                            <?php if ($lkArchCardAssignee !== ''): ?>
+                                                <span class="lk-archived-card-meta-item"><i class="fa fa-user-o" aria-hidden="true"></i><?= $lkE($lkArchCardAssignee) ?></span>
+                                            <?php endif; ?>
+                                            <?php if ($lkArchCardComments > 0): ?>
+                                                <span class="lk-archived-card-meta-item"><i class="fa fa-comment-o" aria-hidden="true"></i><?= t('Comments %d', $lkArchCardComments) ?></span>
+                                            <?php endif; ?>
+                                        </div>
+                                    </div>
+                                    <?php if ($lkCanWrite): ?>
+                                        <form class="lk-archived-card-restore" method="post" action="<?= $lkE($lkRestoreCardUrl) ?>">
+                                            <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                                            <input type="hidden" name="task_id" value="<?= $lkArchCardId ?>">
+                                            <button type="submit" class="lk-btn lk-btn--soft lk-btn--sm" aria-label="<?= $lkA('Restore card "%s" to the board', $lkArchCardTitle) ?>" title="<?= $lkA('Restore card "%s" to the board', $lkArchCardTitle) ?>">
+                                                <i class="fa fa-undo" aria-hidden="true"></i><span><?= t('Restore card') ?></span>
+                                            </button>
+                                        </form>
+                                    <?php endif; ?>
+                                </li>
+                            <?php endforeach; ?>
+                        </ul>
+                    </section>
+                <?php endforeach; ?>
+            </div>
+        <?php endif; ?>
+    </section>
 
     <?php if ($lkCanDelete && $lkLanes !== []): ?>
         <dialog id="lk-archive-delete-dialog" class="lk-dialog lk-dialog--confirm lk-archive-delete-dialog" data-archive-delete-dialog aria-labelledby="lk-archive-delete-title" aria-describedby="lk-archive-delete-message">

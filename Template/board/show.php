@@ -18,6 +18,7 @@ $lkColors = is_array($colors ?? null) ? $colors : [];
 $lkDefaultColor = (string) ($default_color ?? '');
 $lkCsrf = (string) ($csrf_token ?? '');
 $lkUrls = is_array($urls ?? null) ? $urls : [];
+$lkProjectTags = is_array($project_tags ?? null) ? array_values($project_tags) : [];
 
 // Accept URLs built with url->to() (raw "&") or url->href() ("&amp;") and
 // always emit a single, attribute-safe value.
@@ -36,6 +37,41 @@ $lkDefaultColorLabel = '';
 if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
     $lkDefaultColorLabel = (string) $lkColors[$lkDefaultColor];
 }
+
+/**
+ * Shared tag picker used by the create-parent, create-child and edit-card
+ * dialogs. It is a dropdown multi-select: the trigger button shows the current
+ * selection and expands a panel of existing project tags rendered as
+ * checkboxes (name="tags[]"). Only those existing tags can be selected (new
+ * tags are added on the task details page).
+ */
+$lkTagPickerIndex = 0;
+$lkRenderTagPicker = static function () use ($lkProjectTags, $lkE, $lkA, &$lkTagPickerIndex): string {
+    $lkTagPickerIndex++;
+    $lkTagPanelId = 'lk-tag-options-' . $lkTagPickerIndex;
+    ob_start();
+    ?>
+    <fieldset class="lk-field lk-tag-picker" data-tag-picker>
+        <legend class="lk-label"><?= t('Tags') ?> <span class="lk-optional"><?= t('(optional)') ?></span></legend>
+        <div class="lk-tag-select" data-tag-select>
+            <button type="button" class="lk-tag-select-trigger" data-tag-toggle aria-expanded="false" aria-controls="<?= $lkE($lkTagPanelId) ?>" title="<?= $lkA('Select tags…') ?>">
+                <span class="lk-tag-select-value is-placeholder" data-tag-summary><?= t('Select tags…') ?></span>
+                <i class="fa fa-chevron-down lk-tag-select-caret" aria-hidden="true"></i>
+            </button>
+            <div class="lk-tag-options" id="<?= $lkE($lkTagPanelId) ?>" data-tag-options hidden>
+                <?php if ($lkProjectTags === []): ?>
+                    <p class="lk-tag-options-empty"><?= t('No project tags yet. Add tags on the task details page first.') ?></p>
+                <?php else: ?>
+                    <?php foreach ($lkProjectTags as $lkTagName): ?>
+                        <label class="lk-tag-option"><input type="checkbox" name="tags[]" value="<?= $lkE($lkTagName) ?>"><span class="lk-tag-option-name"><?= $lkE($lkTagName) ?></span></label>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            </div>
+        </div>
+    </fieldset>
+    <?php
+    return (string) ob_get_clean();
+};
 ?>
 <div id="lk-app"
      class="lk-app"
@@ -54,6 +90,9 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
      data-update-progress-url="<?= $lkE($lkUrl('update_progress')) ?>"
      data-add-comment-url="<?= $lkE($lkUrl('add_comment')) ?>"
      data-archive-lane-url="<?= $lkE($lkUrl('archive_lane')) ?>"
+     data-archive-card-url="<?= $lkE($lkUrl('archive_card')) ?>"
+     data-move-lane-url="<?= $lkE($lkUrl('move_lane')) ?>"
+     data-update-card-url="<?= $lkE($lkUrl('update_card')) ?>"
      data-lk-i18n="<?= $lkE($lkI18nJson) ?>">
 
     <div id="lk-board-region" class="lk-board-region" aria-busy="false">
@@ -67,6 +106,7 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
             'can_delete' => $lkCanDelete,
             'csrf_token' => $lkCsrf,
             'urls' => $lkUrls,
+            'project_tags' => $lkProjectTags,
         ]) ?>
     </div>
 
@@ -149,6 +189,7 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
                     <label class="lk-label" for="lk-parent-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
                     <textarea class="lk-input lk-textarea" id="lk-parent-description" name="description" rows="3" maxlength="5000" placeholder="<?= $lkA('Add acceptance criteria or context') ?>"></textarea>
                 </div>
+                <?= $lkRenderTagPicker() ?>
                 <div class="lk-field-row">
                     <div class="lk-field">
                         <label class="lk-label" for="lk-parent-column"><?= t('Stage column') ?> <span class="lk-required" aria-hidden="true">*</span></label>
@@ -221,10 +262,65 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
                         <?php endforeach; ?>
                     </select>
                 </div>
+                <?= $lkRenderTagPicker() ?>
                 <footer class="lk-dialog-foot">
                     <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
                     <button type="submit" id="lk-child-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Add child card') ?>" title="<?= $lkA('Add child card') ?>">
                         <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-child-submit-label"><?= t('Add child card') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 编辑卡片内容（标题 / 描述 / 颜色 / 标签） ─────────────────── */ ?>
+    <dialog id="lk-card-dialog" class="lk-dialog" aria-labelledby="lk-card-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-pencil" aria-hidden="true"></i> <?= t('Card') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-card-dialog-title"><?= t('Edit card') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-card-form" class="lk-form" data-form-kind="card" method="post" action="<?= $lkE($lkUrl('update_card')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="task_id" value="">
+                <p class="lk-dialog-lead"><?= t('Change the card title, description, color or tags. The card stays in its current big task, column and position.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-context-card">
+                    <span class="lk-context-icon" aria-hidden="true"><i class="fa fa-pencil"></i></span>
+                    <div class="lk-context-body">
+                        <p class="lk-context-label" id="lk-card-dialog-kind"><?= t('Card') ?></p>
+                        <p class="lk-context-value" id="lk-card-dialog-context">—</p>
+                    </div>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-edit-card-title"><?= t('Card title') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                    <input class="lk-input" id="lk-edit-card-title" name="title" type="text" required maxlength="255" autocomplete="off" autofocus>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-edit-card-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-edit-card-description" name="description" rows="4" maxlength="5000"></textarea>
+                </div>
+                <div class="lk-field lk-field--half">
+                    <label class="lk-label" for="lk-edit-card-color"><?= t('Color') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <select class="lk-input lk-select" id="lk-edit-card-color" name="color_id">
+                        <option value=""><?= t('Project default color') ?><?= $lkDefaultColorLabel !== '' ? $lkA(' (%s)', $lkDefaultColorLabel) : '' ?></option>
+                        <?php foreach ($lkColors as $lkColorKey => $lkColorName): ?>
+                            <option value="<?= $lkE($lkColorKey) ?>"><?= $lkE($lkColorName) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <?= $lkRenderTagPicker() ?>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-card-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Save changes') ?>" title="<?= $lkA('Save changes') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-card-submit-label"><?= t('Save changes') ?></span>
                     </button>
                 </footer>
             </form>
@@ -246,7 +342,7 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
             <form id="lk-progress-form" class="lk-form" data-form-kind="progress" method="post" action="<?= $lkE($lkUrl('update_progress')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="task_id" value="">
-                <p class="lk-dialog-lead"><?= t('Drag the slider or enter an integer from 0 to 100. By default, progress follows the column; once saved manually, it becomes a custom value for this card.') ?></p>
+                <p class="lk-dialog-lead"><?= t('Drag the slider or enter an integer from 0 to 100. Progress only changes when you save it here, or when the card is moved into the Done column (100%%).') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -336,7 +432,7 @@ if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
         </div>
     </dialog>
 
-    <?php /* ── 通用确认（删除空泳道 / 解除父子关系 / 完成归档） ─────────────── */ ?>
+    <?php /* ── 通用确认（删除大任务 / 解除父子关系 / 大任务归档 / 卡片归档） ── */ ?>
     <dialog id="lk-confirm-dialog" class="lk-dialog lk-dialog--confirm" aria-labelledby="lk-confirm-title" aria-describedby="lk-confirm-message">
         <div class="lk-dialog-card">
             <header class="lk-dialog-head">

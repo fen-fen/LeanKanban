@@ -44,6 +44,13 @@ class LeanKanbanModel extends Base
     const ARCHIVE_TABLE = 'lean_kanban_lane_archives';
 
     /**
+     * Archived-card metadata (native tasks.is_active is the source of truth).
+     *
+     * @var string
+     */
+    const CARD_ARCHIVE_TABLE = 'lean_kanban_card_archives';
+
+    /**
      * Built-in Kanboard internal-link labels used as parent/child relation.
      *
      * @var string
@@ -532,6 +539,7 @@ class LeanKanbanModel extends Base
             'lanes' => $lanes,
             'summary' => $summary,
             'archive_count' => $this->getArchivedLaneCount($projectId),
+            'card_archive_count' => (int) array_sum($laneArchiveClosed),
         ];
     }
 
@@ -600,6 +608,387 @@ class LeanKanbanModel extends Base
             $result['eligible'] = $result['total_cards'] > 0 && $result['pending_cards'] === 0;
         } catch (\Throwable $e) {
             $this->logger->error('LeanKanban: unable to check archive eligibility: '.$e->getMessage());
+        }
+
+        return $result;
+    }
+
+    /**
+     * Whether an active parent/child card is ready to be archived.
+     *
+     * A card can be archived only while it is still active, its big task
+     * (swimlane) is active, and it currently sits in a done column (the same
+     * "done" set as the big-task archive eligibility: every column sharing the
+     * highest position). Both parent cards and child cards are eligible.
+     * Archiving a parent card never archives its active child cards.
+     *
+     * @param  int $projectId
+     * @param  int $taskId
+     * @return array ['exists','eligible','reason','is_active','lane_active',
+     *                'column_id','column_title','card_kind']
+     */
+    public function getCardArchiveEligibility(int $projectId, int $taskId): array
+    {
+        $result = [
+            'exists' => false,
+            'eligible' => false,
+            'reason' => 'not_found',
+            'is_active' => false,
+            'lane_active' => false,
+            'column_id' => 0,
+            'column_title' => '',
+            'card_kind' => '',
+        ];
+
+        try {
+            $task = $this->db->table(TaskModel::TABLE)
+                ->columns('id', 'swimlane_id', 'column_id', 'is_active')
+                ->eq('id', $taskId)
+                ->eq('project_id', $projectId)
+                ->findOne();
+
+            if (empty($task)) {
+                return $result;
+            }
+
+            $result['exists'] = true;
+            $result['is_active'] = $this->toBool($task['is_active'] ?? false);
+            $result['column_id'] = (int) ($task['column_id'] ?? 0);
+
+            if (! $result['is_active']) {
+                $result['reason'] = 'archived';
+                return $result;
+            }
+
+            $columns = $this->sortByPositionThenId($this->columnModel->getAll($projectId));
+            $columnsById = [];
+            foreach ($columns as $column) {
+                $columnsById[(int) $column['id']] = $column;
+            }
+
+            if (isset($columnsById[$result['column_id']])) {
+                $result['column_title'] = (string) $columnsById[$result['column_id']]['title'];
+            }
+
+            $lane = $this->swimlaneModel->getById((int) ($task['swimlane_id'] ?? 0));
+            $result['lane_active'] = ! empty($lane)
+                && (int) ($lane['project_id'] ?? 0) === $projectId
+                && $this->toBool($lane['is_active'] ?? false);
+
+            if (! $result['lane_active']) {
+                $result['reason'] = 'lane_archived';
+                return $result;
+            }
+
+            $doneColumnIds = $this->getDoneColumnIds($columns);
+            if (! isset($doneColumnIds[$result['column_id']])) {
+                $result['reason'] = 'not_done';
+                return $result;
+            }
+
+            $result['card_kind'] = $this->isChild($taskId) ? 'child' : 'parent';
+            $result['eligible'] = true;
+            $result['reason'] = '';
+        } catch (\Throwable $e) {
+            $this->logger->error('LeanKanban: unable to check card archive eligibility: '.$e->getMessage());
+        }
+
+        return $result;
+    }
+
+    /**
+     * Archive one completed parent/child card.
+     *
+     * Native task status (tasks.is_active=0, date_completed=now) stays the
+     * source of truth; the task row, its column/position, links, progress and
+     * comments are untouched. A plugin metadata row records who archived it
+     * and when (mirroring the big-task archive metadata). Returns false when
+     * the card is not eligible or the transaction fails.
+     *
+     * @param  int $projectId
+     * @param  int $taskId
+     * @param  int $userId
+     * @return bool
+     */
+    public function archiveCard(int $projectId, int $taskId, int $userId = 0): bool
+    {
+        $eligibility = $this->getCardArchiveEligibility($projectId, $taskId);
+
+        if (empty($eligibility['eligible'])) {
+            return false;
+        }
+
+        try {
+            $this->db->startTransaction();
+
+            if (! $this->taskStatusModel->close($taskId)) {
+                $this->db->cancelTransaction();
+                return false;
+            }
+
+            $now = time();
+            $existing = $this->db->table(self::CARD_ARCHIVE_TABLE)->eq('task_id', $taskId)->findOne();
+
+            if (! empty($existing)) {
+                $saved = $this->db->table(self::CARD_ARCHIVE_TABLE)
+                    ->eq('task_id', $taskId)
+                    ->update([
+                        'project_id' => $projectId,
+                        'archived_at' => $now,
+                        'archived_by' => $userId,
+                    ]);
+            } else {
+                $saved = $this->db->table(self::CARD_ARCHIVE_TABLE)->persist([
+                    'task_id' => $taskId,
+                    'project_id' => $projectId,
+                    'archived_at' => $now,
+                    'archived_by' => $userId,
+                ]);
+            }
+
+            if ($saved === false) {
+                $this->db->cancelTransaction();
+                return false;
+            }
+
+            $this->db->closeTransaction();
+            return true;
+        } catch (\Throwable $e) {
+            try {
+                $this->db->cancelTransaction();
+            } catch (\Throwable $ignored) {
+            }
+            $this->logger->error('LeanKanban: unable to archive card: '.$e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Restore an archived parent/child card.
+     *
+     * The card returns to the column/position it had when it was archived
+     * (native open + metadata removed). A card of an archived big task cannot
+     * be restored individually: restore the big task first. Calling it for an
+     * already active card is a no-op that also clears stale metadata.
+     *
+     * @param  int $projectId
+     * @param  int $taskId
+     * @return bool
+     */
+    public function restoreCard(int $projectId, int $taskId): bool
+    {
+        try {
+            $task = $this->db->table(TaskModel::TABLE)
+                ->columns('id', 'project_id', 'swimlane_id', 'is_active')
+                ->eq('id', $taskId)
+                ->eq('project_id', $projectId)
+                ->findOne();
+
+            if (empty($task)) {
+                return false;
+            }
+
+            if ($this->toBool($task['is_active'] ?? false)) {
+                try {
+                    $this->db->table(self::CARD_ARCHIVE_TABLE)->eq('task_id', $taskId)->remove();
+                } catch (\Throwable $ignored) {
+                }
+                return true;
+            }
+
+            $lane = $this->swimlaneModel->getById((int) ($task['swimlane_id'] ?? 0));
+            if (empty($lane)
+                || (int) ($lane['project_id'] ?? 0) !== $projectId
+                || ! $this->toBool($lane['is_active'] ?? false)
+            ) {
+                return false;
+            }
+
+            $this->db->startTransaction();
+
+            if (! $this->taskStatusModel->open($taskId)) {
+                $this->db->cancelTransaction();
+                return false;
+            }
+
+            $this->db->table(self::CARD_ARCHIVE_TABLE)->eq('task_id', $taskId)->remove();
+            $this->db->closeTransaction();
+
+            return true;
+        } catch (\Throwable $e) {
+            try {
+                $this->db->cancelTransaction();
+            } catch (\Throwable $ignored) {
+            }
+            $this->logger->error('LeanKanban: unable to restore card: '.$e->getMessage());
+            return false;
+        }
+    }
+
+    /**
+     * Cards archived from active big tasks, grouped by big task.
+     *
+     * Only cards of ACTIVE lanes are listed here: cards of an archived big task
+     * are already part of that big task's deliverables on the archive page.
+     * Both natively closed cards (is_active=0) and cards archived through
+     * archiveCard() are included; the plugin metadata only supplies the
+     * operator/time when it is present (otherwise date_completed is used).
+     *
+     * @param  int $projectId
+     * @return array ['lanes'=>[...], 'totals'=>['cards','parents','children']]
+     */
+    public function getArchivedCardData(int $projectId): array
+    {
+        $result = [
+            'lanes' => [],
+            'totals' => ['cards' => 0, 'parents' => 0, 'children' => 0],
+        ];
+
+        try {
+            $columns = $this->sortByPositionThenId($this->columnModel->getAll($projectId));
+            $activeLanes = $this->sortByPositionThenId(
+                $this->swimlaneModel->getAllByStatus($projectId, SwimlaneModel::ACTIVE)
+            );
+        } catch (\Throwable $e) {
+            $this->logger->error('LeanKanban: unable to load archived cards: '.$e->getMessage());
+            return $result;
+        }
+
+        if (empty($activeLanes)) {
+            return $result;
+        }
+
+        $columnsById = [];
+        foreach ($columns as $column) {
+            $columnsById[(int) $column['id']] = $column;
+        }
+
+        $activeLanesById = [];
+        foreach ($activeLanes as $lane) {
+            $activeLanesById[(int) $lane['id']] = $lane;
+        }
+
+        $allTaskRows = $this->getAllProjectTasks($projectId);
+        $allTasksById = [];
+        foreach ($allTaskRows as $row) {
+            $allTasksById[(int) $row['id']] = $row;
+        }
+
+        $linksByChild = $this->loadValidLinks($projectId, $allTasksById);
+        $archivedRows = [];
+
+        foreach ($allTaskRows as $row) {
+            if ($this->toBool($row['is_active'] ?? false)) {
+                continue;
+            }
+
+            if (! isset($activeLanesById[(int) ($row['swimlane_id'] ?? 0)])) {
+                continue;
+            }
+
+            $archivedRows[] = $row;
+        }
+
+        if (empty($archivedRows)) {
+            return $result;
+        }
+
+        $taskIds = [];
+        foreach ($archivedRows as $row) {
+            $taskIds[] = (int) $row['id'];
+        }
+
+        $progressByTask = $this->getProgressForTasks($projectId, $archivedRows);
+        $commentCounts = $this->getCommentCounts($taskIds);
+        $archiveMeta = $this->loadCardArchiveMeta($taskIds);
+
+        $rowsByLane = [];
+        foreach ($archivedRows as $row) {
+            $rowsByLane[(int) $row['swimlane_id']][] = $row;
+        }
+
+        foreach ($activeLanes as $laneIndex => $laneRow) {
+            $laneId = (int) $laneRow['id'];
+            if (empty($rowsByLane[$laneId])) {
+                continue;
+            }
+
+            $laneRows = $rowsByLane[$laneId];
+            usort($laneRows, static function (array $a, array $b): int {
+                $time = ((int) ($b['date_completed'] ?? 0)) <=> ((int) ($a['date_completed'] ?? 0));
+
+                if ($time !== 0) {
+                    return $time;
+                }
+
+                return ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0));
+            });
+
+            $cards = [];
+            $parents = 0;
+            $children = 0;
+
+            foreach ($laneRows as $row) {
+                $taskId = (int) $row['id'];
+                $columnId = (int) ($row['column_id'] ?? 0);
+                $link = isset($linksByChild[$taskId]) ? $linksByChild[$taskId] : null;
+                $parentId = $link !== null ? (int) $link['parent_task_id'] : null;
+                $parentTitle = '';
+
+                if ($parentId !== null && isset($allTasksById[$parentId])) {
+                    $parentTitle = (string) ($allTasksById[$parentId]['title'] ?? '');
+                }
+
+                $meta = isset($archiveMeta[$taskId]) ? $archiveMeta[$taskId] : null;
+                $archivedAt = $meta !== null ? (int) ($meta['archived_at'] ?? 0) : 0;
+                if ($archivedAt <= 0) {
+                    $archivedAt = (int) ($row['date_completed'] ?? 0);
+                }
+                $archivedBy = $meta !== null ? (int) ($meta['archived_by'] ?? 0) : 0;
+
+                $cards[] = [
+                    'id' => $taskId,
+                    'title' => (string) ($row['title'] ?? ''),
+                    'description' => (string) ($row['description'] ?? ''),
+                    'kind' => $parentId !== null ? 'child' : 'parent',
+                    'parent_id' => $parentId,
+                    'parent_title' => $parentTitle,
+                    'column_id' => $columnId,
+                    'column_name' => isset($columnsById[$columnId])
+                        ? (string) $columnsById[$columnId]['title']
+                        : (string) ($row['column_name'] ?? ''),
+                    'archived_at' => $archivedAt,
+                    'archived_by_name' => $this->getUserDisplayName($archivedBy),
+                    'progress' => isset($progressByTask[$taskId]) ? (int) $progressByTask[$taskId]['progress'] : 0,
+                    'nb_comments' => isset($commentCounts[$taskId]) ? (int) $commentCounts[$taskId] : 0,
+                    'assignee_name' => $this->displayAssigneeName($row),
+                    'time_spent' => (float) ($row['time_spent'] ?? 0),
+                    'time_estimated' => (float) ($row['time_estimated'] ?? 0),
+                    'date_completed' => (int) ($row['date_completed'] ?? 0),
+                ];
+
+                if ($parentId !== null) {
+                    $children++;
+                } else {
+                    $parents++;
+                }
+            }
+
+            $result['lanes'][] = [
+                'id' => $laneId,
+                'name' => (string) ($laneRow['name'] ?? ''),
+                'description' => (string) ($laneRow['description'] ?? ''),
+                'position' => (int) ($laneRow['position'] ?? 0),
+                'accent' => $laneIndex % self::ACCENT_COUNT,
+                'cards' => $cards,
+                'card_count' => count($cards),
+                'parent_cards' => $parents,
+                'child_cards' => $children,
+            ];
+
+            $result['totals']['cards'] += count($cards);
+            $result['totals']['parents'] += $parents;
+            $result['totals']['children'] += $children;
         }
 
         return $result;
@@ -824,22 +1213,21 @@ class LeanKanbanModel extends Base
     /**
      * Progress data for a set of task rows.
      *
-     * Explicit values from lean_kanban_task_progress override the default:
-     * column position 0..100 linear (4 columns => 0/33/67/100); last column and
-     * closed tasks default to 100.
+     * Progress belongs to the user: a saved value from
+     * lean_kanban_task_progress always wins. Without a saved value, cards in a
+     * "done" column (every column sharing the highest position) read 100 and
+     * every other card reads 0. Moving a card between the other stages never
+     * recalculates it — only entering a done column writes 100 (see
+     * syncProgressAfterMove()).
      *
      * @param  int   $projectId
-     * @param  array $taskRows Rows with at least id, column_id, is_active
+     * @param  array $taskRows Rows with at least id, column_id
      * @return array [task_id => ['progress' => int, 'progress_custom' => bool]]
      */
     public function getProgressForTasks(int $projectId, array $taskRows): array
     {
         $columns = $this->sortByPositionThenId($this->columnModel->getAll($projectId));
-        $columnIndex = [];
-        foreach ($columns as $index => $column) {
-            $columnIndex[(int) $column['id']] = $index;
-        }
-        $columnCount = count($columns);
+        $doneColumnIds = $this->getDoneColumnIds($columns);
 
         $taskIds = [];
         foreach ($taskRows as $row) {
@@ -862,20 +1250,8 @@ class LeanKanbanModel extends Base
                 $isCustom = true;
             } else {
                 $isCustom = false;
-                $isActive = $this->toBool($row['is_active'] ?? false);
-
-                if (! $isActive) {
-                    $progress = 100;
-                } elseif ($columnCount <= 0) {
-                    $progress = 0;
-                } elseif ($columnCount === 1) {
-                    // A single column is both first and last; the "last column = 100" rule wins.
-                    $progress = 100;
-                } else {
-                    $columnId = (int) ($row['column_id'] ?? 0);
-                    $index = isset($columnIndex[$columnId]) ? $columnIndex[$columnId] : null;
-                    $progress = $index === null ? 0 : (int) round($index * 100 / ($columnCount - 1));
-                }
+                $columnId = (int) ($row['column_id'] ?? 0);
+                $progress = isset($doneColumnIds[$columnId]) ? 100 : 0;
             }
 
             $result[$taskId] = [
@@ -944,9 +1320,11 @@ class LeanKanbanModel extends Base
 
     /**
      * Apply the progress rules after a successful moveCard:
-     *  - entering the last column sets an explicit 100;
-     *  - leaving the last column removes an explicit 100 override (falls back to
-     *    the default of the new column), other manual values are kept.
+     *  - entering a done column (highest position) sets an explicit 100;
+     *  - moving to any other column leaves the saved progress untouched. Cards
+     *    that still rely on the done-column default (no stored row) get that
+     *    default persisted as 100 before they leave, so the displayed value
+     *    does not change when a card is dragged out of the done column.
      *
      * Never throws; a progress write failure must not fail the move response.
      *
@@ -970,23 +1348,25 @@ class LeanKanbanModel extends Base
 
         try {
             $columns = $this->sortByPositionThenId($this->columnModel->getAll($projectId));
-            $lastColumnId = $this->getLastColumnId($columns);
+            $doneColumnIds = $this->getDoneColumnIds($columns);
 
-            if ($lastColumnId <= 0) {
+            if (empty($doneColumnIds)) {
                 return;
             }
 
-            if ($toColumnId === $lastColumnId) {
+            if (isset($doneColumnIds[$toColumnId])) {
                 $this->setTaskProgress($projectId, $taskId, 100, $userId);
                 return;
             }
 
-            if ($fromColumnId === $lastColumnId) {
-                $existing = $this->db->table(self::PROGRESS_TABLE)->eq('task_id', $taskId)->findOne();
+            if (! isset($doneColumnIds[$fromColumnId])) {
+                return;
+            }
 
-                if (! empty($existing) && (int) $existing['progress'] === 100) {
-                    $this->db->table(self::PROGRESS_TABLE)->eq('task_id', $taskId)->remove();
-                }
+            $existing = $this->db->table(self::PROGRESS_TABLE)->eq('task_id', $taskId)->findOne();
+
+            if (empty($existing)) {
+                $this->setTaskProgress($projectId, $taskId, 100, $userId);
             }
         } catch (\Throwable $e) {
             $this->logger->error('LeanKanban: unable to sync progress after move: '.$e->getMessage());
@@ -1125,6 +1505,7 @@ class LeanKanbanModel extends Base
             if ($taskIds !== []) {
                 // Explicit cleanup; the FK also cascades on SQLite/MySQL/Postgres.
                 $this->db->table(self::PROGRESS_TABLE)->in('task_id', $taskIds)->remove();
+                $this->db->table(self::CARD_ARCHIVE_TABLE)->in('task_id', $taskIds)->remove();
                 // Legacy backup table is only present for migrated projects;
                 // its FKs cascade as well. Remove any leftover backup rows
                 // defensively without making the main path depend on it.
@@ -1163,6 +1544,117 @@ class LeanKanbanModel extends Base
             $this->logger->error('LeanKanban: unable to delete lane and its cards: '.$e->getMessage());
             $result['ok'] = false;
             $result['deleted_cards'] = 0;
+        }
+
+        return $result;
+    }
+
+    /**
+     * Move an active big task (swimlane) to a new 1-based position among the
+     * active lanes of its project.
+     *
+     * The native `swimlanes.position` column is the single source of truth for
+     * lane order (both the LeanKanban matrix and the native Kanboard swimlane
+     * selector read it). Every active lane is renumbered 1..N inside one
+     * transaction, so a drag never leaves gaps or duplicate positions behind.
+     * Archived (inactive) lanes are never reordered and keep their own rows.
+     *
+     * @param  int $projectId
+     * @param  int $swimlaneId
+     * @param  int $position  1-based target position (1..number of active lanes)
+     * @return array{ok:bool,code:string,changed:bool,position:int,order:int[],previous_position:int}
+     *         code is one of ok|not_found|inactive|invalid_position|error
+     */
+    public function moveLane(int $projectId, int $swimlaneId, int $position): array
+    {
+        $result = [
+            'ok' => false,
+            'code' => 'error',
+            'changed' => false,
+            'position' => 0,
+            'order' => [],
+            'previous_position' => 0,
+        ];
+
+        try {
+            $lane = $this->swimlaneModel->getById($swimlaneId);
+            if (empty($lane) || (int) ($lane['project_id'] ?? 0) !== $projectId) {
+                $result['code'] = 'not_found';
+                return $result;
+            }
+
+            if (! $this->toBool($lane['is_active'] ?? false)) {
+                $result['code'] = 'inactive';
+                return $result;
+            }
+
+            $this->db->startTransaction();
+
+            $activeLaneIds = $this->db->table(SwimlaneModel::TABLE)
+                ->eq('project_id', $projectId)
+                ->eq('is_active', 1)
+                ->asc('position')
+                ->asc('id')
+                ->findAllByColumn('id');
+
+            $ids = [];
+            foreach ($activeLaneIds as $activeLaneId) {
+                $ids[] = (int) $activeLaneId;
+            }
+
+            $currentIndex = array_search($swimlaneId, $ids, true);
+            if ($currentIndex === false) {
+                $this->db->cancelTransaction();
+                $result['code'] = 'not_found';
+                return $result;
+            }
+
+            $count = count($ids);
+            if ($position < 1 || $position > $count) {
+                $this->db->cancelTransaction();
+                $result['code'] = 'invalid_position';
+                return $result;
+            }
+
+            $result['previous_position'] = (int) $currentIndex + 1;
+
+            $newOrder = [];
+            foreach ($ids as $id) {
+                if ($id !== $swimlaneId) {
+                    $newOrder[] = $id;
+                }
+            }
+            array_splice($newOrder, $position - 1, 0, [$swimlaneId]);
+
+            $changed = $newOrder !== $ids;
+
+            if ($changed) {
+                foreach ($newOrder as $index => $id) {
+                    $saved = $this->db->table(SwimlaneModel::TABLE)
+                        ->eq('id', $id)
+                        ->eq('project_id', $projectId)
+                        ->update(['position' => $index + 1]);
+
+                    if ($saved === false) {
+                        throw new \RuntimeException('unable to reorder swimlane #'.$id);
+                    }
+                }
+            }
+
+            $this->db->closeTransaction();
+
+            $result['ok'] = true;
+            $result['code'] = 'ok';
+            $result['changed'] = $changed;
+            $result['position'] = $position;
+            $result['order'] = $newOrder;
+        } catch (\Throwable $e) {
+            try {
+                $this->db->cancelTransaction();
+            } catch (\Throwable $ignored) {
+            }
+            $this->logger->error('LeanKanban: unable to reorder big tasks: '.$e->getMessage());
+            $result['code'] = 'error';
         }
 
         return $result;
@@ -1815,6 +2307,37 @@ class LeanKanbanModel extends Base
     }
 
     /**
+     * Archived-card metadata rows keyed by task id (degrades to none when the
+     * archive table is missing/broken).
+     *
+     * @param  int[] $taskIds
+     * @return array
+     */
+    private function loadCardArchiveMeta(array $taskIds): array
+    {
+        if (empty($taskIds)) {
+            return [];
+        }
+
+        try {
+            $rows = $this->db->table(self::CARD_ARCHIVE_TABLE)
+                ->columns('task_id', 'archived_at', 'archived_by')
+                ->in('task_id', array_values(array_unique(array_map('intval', $taskIds))))
+                ->findAll();
+
+            $map = [];
+            foreach ($rows as $row) {
+                $map[(int) $row['task_id']] = $row;
+            }
+
+            return $map;
+        } catch (\Throwable $e) {
+            $this->logger->debug('LeanKanban: card archive metadata table unavailable: '.$e->getMessage());
+            return [];
+        }
+    }
+
+    /**
      * Display name for a user id ('' when unknown / system).
      *
      * @param  int $userId
@@ -1923,23 +2446,6 @@ class LeanKanbanModel extends Base
         }
 
         return $doneColumnIds;
-    }
-
-    /**
-     * Id of the last column (sorted by position, id).
-     *
-     * @param  array $columns Sorted project columns
-     * @return int
-     */
-    private function getLastColumnId(array $columns): int
-    {
-        if (empty($columns)) {
-            return 0;
-        }
-
-        $last = end($columns);
-
-        return (int) ($last['id'] ?? 0);
     }
 
     /**

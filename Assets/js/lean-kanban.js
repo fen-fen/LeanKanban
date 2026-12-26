@@ -31,6 +31,7 @@
     var suppressClickUntil = 0;
     var pointerPoison = null;
     var drag = null;
+    var laneDrag = null;
     var lastDialogTrigger = null;
     var uiMessages = {};
 
@@ -389,6 +390,7 @@
             clearInvalid(form);
             clearFormError(form);
         }
+        closeTagPickers(dialog);
     }
 
     function openDialog(dialog) {
@@ -583,6 +585,207 @@
         openDialog(dialog);
     }
 
+    /* ---- v1.2.5: tag picker (create-parent / create-child / edit-card) ---- */
+    function readProjectTags() {
+        if (!region) {
+            return [];
+        }
+        var board = region.querySelector('.lk-board[data-project-tags]');
+        if (!board) {
+            return [];
+        }
+        try {
+            var parsed = JSON.parse(board.getAttribute('data-project-tags') || '[]');
+            if (!Array.isArray(parsed)) {
+                return [];
+            }
+            return parsed.map(function (name) {
+                return String(name);
+            });
+        } catch (parseError) {
+            return [];
+        }
+    }
+
+    function renderTagOptions(container, selected) {
+        if (!container) {
+            return;
+        }
+        var tags = readProjectTags();
+        var chosen = {};
+        (Array.isArray(selected) ? selected : []).forEach(function (name) {
+            chosen[String(name).toLowerCase()] = true;
+        });
+        while (container.firstChild) {
+            container.removeChild(container.firstChild);
+        }
+        if (!tags.length) {
+            var empty = document.createElement('p');
+            empty.className = 'lk-tag-options-empty';
+            empty.textContent = lkT('No project tags yet. Add tags on the task details page first.');
+            container.appendChild(empty);
+        } else {
+            tags.forEach(function (name) {
+                var label = document.createElement('label');
+                label.className = 'lk-tag-option';
+                var input = document.createElement('input');
+                input.type = 'checkbox';
+                input.name = 'tags[]';
+                input.value = name;
+                input.checked = !!chosen[String(name).toLowerCase()];
+                var caption = document.createElement('span');
+                caption.className = 'lk-tag-option-name';
+                caption.textContent = name;
+                label.appendChild(input);
+                label.appendChild(caption);
+                container.appendChild(label);
+            });
+        }
+        updateTagPickerSummary(tagPickerOf(container));
+    }
+
+    function selectedTagNames(container) {
+        var names = [];
+        if (!container) {
+            return names;
+        }
+        container.querySelectorAll('input[name="tags[]"]:checked').forEach(function (input) {
+            names.push(String(input.value || ''));
+        });
+        return names;
+    }
+
+    function tagPickerOf(container) {
+        return container && container.closest ? container.closest('[data-tag-picker]') : null;
+    }
+
+    /**
+     * v1.2.7: the tag picker is a dropdown multi-select. The trigger shows the
+     * current selection and the panel of checkboxes stays open while the user
+     * tick several tags.
+     */
+    function setTagPickerOpen(picker, open) {
+        if (!picker) {
+            return;
+        }
+        var trigger = picker.querySelector('[data-tag-toggle]');
+        var panel = picker.querySelector('[data-tag-options]');
+        if (!trigger || !panel) {
+            return;
+        }
+        var next = !!open;
+        picker.classList.toggle('is-open', next);
+        panel.hidden = !next;
+        trigger.setAttribute('aria-expanded', next ? 'true' : 'false');
+    }
+
+    function closeTagPickers(root) {
+        var scope = root && root.querySelectorAll ? root : app;
+        if (!scope || !scope.querySelectorAll) {
+            return;
+        }
+        scope.querySelectorAll('[data-tag-picker].is-open').forEach(function (picker) {
+            setTagPickerOpen(picker, false);
+        });
+    }
+
+    function updateTagPickerSummary(picker) {
+        if (!picker) {
+            return;
+        }
+        var summary = picker.querySelector('[data-tag-summary]');
+        if (!summary) {
+            return;
+        }
+        var names = selectedTagNames(picker);
+        var text = names.length ? names.join(', ') : lkT('Select tags…');
+        summary.textContent = text;
+        summary.classList.toggle('is-placeholder', !names.length);
+        summary.setAttribute('title', text);
+    }
+
+    /**
+     * The tag panel is position:fixed so opening it overlays the dialog instead
+     * of pushing the form taller. Anchor it to the trigger, flipping above the
+     * trigger when there is not enough room below.
+     */
+    function positionTagPicker(picker) {
+        if (!picker || !picker.classList.contains('is-open')) {
+            return;
+        }
+        var trigger = picker.querySelector('[data-tag-toggle]');
+        var panel = picker.querySelector('[data-tag-options]');
+        if (!trigger || !panel || panel.hidden) {
+            return;
+        }
+        var rect = trigger.getBoundingClientRect();
+        var gap = 4;
+        var edge = 8;
+        var viewportWidth = window.innerWidth || document.documentElement.clientWidth || 0;
+        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        var spaceBelow = viewportHeight - rect.bottom - gap - edge;
+        var spaceAbove = rect.top - gap - edge;
+        var openBelow = spaceBelow >= 160 || spaceBelow >= spaceAbove;
+        var available = Math.max(80, Math.min(220, openBelow ? spaceBelow : spaceAbove));
+        var width = Math.max(0, Math.min(rect.width, viewportWidth - edge * 2));
+        var left = Math.min(Math.max(rect.left, edge), Math.max(edge, viewportWidth - edge - width));
+        panel.style.left = left + 'px';
+        panel.style.width = width + 'px';
+        panel.style.maxHeight = available + 'px';
+        if (openBelow) {
+            panel.style.top = (rect.bottom + gap) + 'px';
+            panel.style.bottom = 'auto';
+            panel.setAttribute('data-placement', 'below');
+        } else {
+            panel.style.top = 'auto';
+            panel.style.bottom = (viewportHeight - rect.top + gap) + 'px';
+            panel.setAttribute('data-placement', 'above');
+        }
+    }
+
+    function scheduleTagPickerPosition() {
+        if (!app) {
+            return;
+        }
+        var openPicker = app.querySelector('[data-tag-picker].is-open');
+        if (!openPicker) {
+            return;
+        }
+        window.requestAnimationFrame(function () {
+            positionTagPicker(openPicker);
+        });
+    }
+
+    function toggleTagPicker(trigger) {
+        var picker = tagPickerOf(trigger);
+        if (!picker) {
+            return;
+        }
+        var willOpen = !picker.classList.contains('is-open');
+        closeTagPickers(app);
+        setTagPickerOpen(picker, willOpen);
+        if (willOpen) {
+            positionTagPicker(picker);
+            window.requestAnimationFrame(function () {
+                positionTagPicker(picker);
+            });
+        }
+    }
+
+    /**
+     * Rebuild every tag picker from the (possibly refreshed) board tag list,
+     * keeping the current selection. Called after each board refresh so tag
+     * changes made on the task details page show up in the dialogs immediately.
+     */
+    function syncTagPickers() {
+        if (!app) {
+            return;
+        }
+        app.querySelectorAll('[data-tag-options]').forEach(function (container) {
+            renderTagOptions(container, selectedTagNames(container));
+        });
+    }
+
     function openParentDialog(trigger) {
         var dialog = document.getElementById('lk-parent-dialog');
         var form = document.getElementById('lk-parent-form');
@@ -591,6 +794,7 @@
         }
         resetDialog(dialog);
         form.reset();
+        renderTagOptions(form.querySelector('[data-tag-options]'), []);
         var lane = trigger.closest('.lk-lane');
         var laneName = trigger.getAttribute('data-lane-name') || (lane ? lane.getAttribute('data-lane-name') || '' : '');
         var swimlaneId = trigger.getAttribute('data-swimlane-id') || (lane ? lane.getAttribute('data-swimlane-id') || '' : '');
@@ -625,6 +829,7 @@
         }
         resetDialog(dialog);
         form.reset();
+        renderTagOptions(form.querySelector('[data-tag-options]'), []);
         var parentId = trigger.getAttribute('data-parent-id') || '';
         var parentTitle = trigger.getAttribute('data-parent-title') || '';
         setFieldValue(form, 'parent_task_id', parentId);
@@ -633,6 +838,69 @@
             label.textContent = (parentId ? '#' + parentId + ' · ' : '') + (parentTitle || lkT('(Untitled parent card)'));
         }
         setSubmitText(form, lkT('Add child card'));
+        openDialog(dialog);
+    }
+
+    /**
+     * v1.2.5: edit a parent/child card's content (title, description, color,
+     * tags) in place. Column, swimlane, position and links stay untouched.
+     */
+    function openEditCardDialog(trigger) {
+        var dialog = document.getElementById('lk-card-dialog');
+        var form = document.getElementById('lk-card-form');
+        if (!dialog || !form || !trigger) {
+            return;
+        }
+        var card = trigger.closest('.lk-card');
+        if (!card) {
+            return;
+        }
+        resetDialog(dialog);
+        form.reset();
+
+        var taskId = trigger.getAttribute('data-task-id') || card.getAttribute('data-task-id') || '';
+        var title = card.getAttribute('data-title') || '';
+        var description = card.getAttribute('data-description') || '';
+        var colorId = card.getAttribute('data-color-id') || '';
+        var kind = card.getAttribute('data-card-kind') || 'parent';
+        var tags = [];
+        try {
+            var parsedTags = JSON.parse(card.getAttribute('data-tags') || '[]');
+            if (Array.isArray(parsedTags)) {
+                tags = parsedTags.map(function (name) {
+                    return String(name);
+                });
+            }
+        } catch (tagError) {
+            tags = [];
+        }
+
+        setFieldValue(form, 'task_id', taskId);
+        var titleInput = document.getElementById('lk-edit-card-title');
+        if (titleInput) {
+            titleInput.value = title;
+        }
+        var descriptionInput = document.getElementById('lk-edit-card-description');
+        if (descriptionInput) {
+            descriptionInput.value = description;
+        }
+        var colorSelect = document.getElementById('lk-edit-card-color');
+        if (colorSelect) {
+            var colorFound = Array.prototype.some.call(colorSelect.options, function (option) {
+                return option.value === colorId;
+            });
+            colorSelect.value = colorFound ? colorId : '';
+        }
+        renderTagOptions(form.querySelector('[data-tag-options]'), tags);
+        var kindLabel = document.getElementById('lk-card-dialog-kind');
+        if (kindLabel) {
+            kindLabel.textContent = kind === 'child' ? lkT('Child card') : lkT('Parent card');
+        }
+        var context = document.getElementById('lk-card-dialog-context');
+        if (context) {
+            context.textContent = (taskId ? '#' + taskId + ' · ' : '') + (title || lkT('(Untitled task)'));
+        }
+        setSubmitText(form, lkT('Save changes'));
         openDialog(dialog);
     }
 
@@ -839,6 +1107,36 @@
         });
     }
 
+    function openArchiveCardConfirm(trigger) {
+        if (!trigger) {
+            return;
+        }
+        var card = trigger.closest('.lk-card');
+        var taskId = trigger.getAttribute('data-task-id') || (card ? card.getAttribute('data-task-id') || '' : '');
+        var title = trigger.getAttribute('data-task-title') || (card ? card.getAttribute('data-title') || '' : '');
+        var kind = trigger.getAttribute('data-task-kind') || (card ? card.getAttribute('data-card-kind') || '' : '');
+        if (!taskId) {
+            return;
+        }
+        if (!title) {
+            title = lkT('(Untitled task)');
+        }
+        var message = kind === 'child'
+            ? lkT('Archive child card "%s": it leaves the board and moves to Archive. You can restore it at any time; its parent-child links, progress, and comments stay unchanged.', title)
+            : lkT('Archive parent card "%s": it leaves the board and moves to Archive. Its active child cards stay on the board with an "Archived" parent label. You can restore it at any time; progress and comments stay unchanged.', title);
+        openConfirm({
+            kind: 'archive-card',
+            action: urls.archiveCard || '',
+            fields: [['task_id', taskId]],
+            title: lkT('Archive card "%s"?', title),
+            message: message,
+            note: lkT('Only cards in the Done column can be archived. Archived cards can be restored from Archive.'),
+            confirmLabel: lkT('Archive card'),
+            icon: 'fa-archive',
+            danger: false
+        });
+    }
+
     function openConfirm(config) {
         var dialog = document.getElementById('lk-confirm-dialog');
         var form = document.getElementById('lk-confirm-form');
@@ -882,7 +1180,8 @@
             icon.appendChild(iconEl);
         }
         var danger = config.danger !== false;
-        dialog.classList.toggle('lk-dialog--archive', (config.kind || '') === 'archive-lane');
+        dialog.classList.toggle('lk-dialog--archive',
+            (config.kind || '') === 'archive-lane' || (config.kind || '') === 'archive-card');
         var submitBtn = form.querySelector('button[type="submit"]');
         if (submitBtn) {
             submitBtn.classList.toggle('lk-btn--danger', danger);
@@ -1041,7 +1340,9 @@
                 if (name === 'name') {
                     message = lkT('Please enter a big task name');
                 } else if (name === 'title') {
-                    message = kind === 'child' ? lkT('Please enter a child card title') : lkT('Please enter a parent card title');
+                    message = kind === 'child'
+                        ? lkT('Please enter a child card title')
+                        : (kind === 'card' ? lkT('Please enter a card title') : lkT('Please enter a parent card title'));
                 } else if (name === 'column_id') {
                     message = lkT('Please select a column.');
                 }
@@ -1059,7 +1360,9 @@
                 if (name === 'name') {
                     label = lkT('Big task name');
                 } else if (name === 'title') {
-                    label = kind === 'child' ? lkT('Child card title') : lkT('Parent card title');
+                    label = kind === 'child'
+                        ? lkT('Child card title')
+                        : (kind === 'card' ? lkT('Card title') : lkT('Parent card title'));
                 } else if (name === 'description') {
                     label = lkT('Description');
                 } else {
@@ -1144,6 +1447,9 @@
         if (kind === 'progress') {
             return lkT('Progress updated');
         }
+        if (kind === 'card') {
+            return lkT('Card updated');
+        }
         if (kind === 'comment') {
             return lkT('Comment posted');
         }
@@ -1157,7 +1463,7 @@
             result.flashLaneId = toId(data.lane_id) || toId(fieldValue(form, 'swimlane_id')) || null;
         } else if (kind === 'parent' || kind === 'child') {
             result.flashTaskId = toId(data.task_id) || null;
-        } else if (kind === 'progress' || kind === 'comment') {
+        } else if (kind === 'progress' || kind === 'comment' || kind === 'card') {
             result.flashTaskId = toId(data.task_id) || toId(fieldValue(form, 'task_id')) || null;
         } else if (kind === 'confirm') {
             if ((form.dataset.confirmKind || '') === 'unlink-child') {
@@ -1402,6 +1708,7 @@
             region.innerHTML = html;
             applyCollapsedState();
             hardenDraggables();
+            syncTagPickers();
             var newScroller = region.querySelector('.lk-board-scroller');
             if (newScroller) {
                 newScroller.scrollLeft = scrollLeft;
@@ -1589,7 +1896,7 @@
     }
 
     function onPointerDown(event) {
-        if (!canWrite || drag || !region) {
+        if (!canWrite || drag || laneDrag || !region) {
             return;
         }
         var target = event.target instanceof Element ? event.target : null;
@@ -2031,6 +2338,514 @@
     }
 
     /* ---------------------------------------------------------------------
+     * v1.2.5: big task (lane) drag & drop reorder
+     *
+     * A lane is grabbed from its grip or its heading and dragged vertically.
+     * A fixed ghost of the lane header follows the pointer; a drop line is
+     * shown at the insertion boundary between lanes. The drop position is a
+     * 1-based index among the active lanes and is persisted through the
+     * native swimlanes.position column by POST moveLane, then the board is
+     * refreshed. Reordering is vertical only — no lane data is changed.
+     * ------------------------------------------------------------------- */
+    function laneElements() {
+        if (!region) {
+            return [];
+        }
+        return Array.prototype.slice.call(region.querySelectorAll('.lk-lanes > .lk-lane[data-swimlane-id]'));
+    }
+
+    function onLanePointerDown(event) {
+        if (!canWrite || drag || laneDrag || busyCount > 0 || !region) {
+            return;
+        }
+        var target = event.target instanceof Element ? event.target : null;
+        if (!target || !region.contains(target)) {
+            return;
+        }
+        if (event.pointerType === 'mouse' && event.button !== 0) {
+            return;
+        }
+        if (event.isPrimary === false) {
+            return;
+        }
+        if (event.pointerType === 'mouse' && (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) {
+            return;
+        }
+        var lane = target.closest('.lk-lane[data-swimlane-id]');
+        if (!lane || !region.contains(lane)) {
+            return;
+        }
+        var grip = target.closest('[data-lane-grip]');
+        var heading = target.closest('.lk-lane-heading');
+        if (!grip && !heading) {
+            return;
+        }
+        if (target.closest('button, input, textarea, select, label, option, a, .lk-no-drag, [contenteditable="true"]')) {
+            return;
+        }
+        // On touch only the grip opts out of page scrolling and starts a drag.
+        if (event.pointerType === 'touch' && !grip) {
+            return;
+        }
+
+        var lanes = laneElements();
+        var sourceIndex = lanes.indexOf(lane);
+        if (sourceIndex < 0) {
+            return;
+        }
+
+        laneDrag = {
+            pointerId: event.pointerId,
+            pointerType: event.pointerType || 'mouse',
+            startX: event.clientX,
+            startY: event.clientY,
+            lastX: event.clientX,
+            lastY: event.clientY,
+            lane: lane,
+            laneId: String(lane.getAttribute('data-swimlane-id') || ''),
+            laneName: lane.getAttribute('data-lane-name') || '',
+            sourcePosition: sourceIndex + 1,
+            targetPosition: sourceIndex + 1,
+            dropValid: false,
+            started: false,
+            ghost: null,
+            hint: null,
+            dropLine: null,
+            dropLineLabel: null,
+            grabDX: 0,
+            grabDY: 0,
+            raf: 0,
+            captureTarget: null,
+            captureSet: false,
+            announcedPosition: 0,
+            cancelled: false
+        };
+
+        // No preventDefault / capture yet: a plain click on the heading stays a click.
+        window.addEventListener('pointermove', onLanePointerMove, { passive: false });
+        window.addEventListener('pointerup', onLanePointerUp);
+        window.addEventListener('pointercancel', onLanePointerCancel);
+        window.addEventListener('blur', onLaneWindowBlur);
+        window.addEventListener('keydown', onLaneDragKeyDown, true);
+    }
+
+    function startLaneDrag(event) {
+        if (!laneDrag) {
+            return;
+        }
+        var lane = laneDrag.lane;
+        var header = lane.querySelector('.lk-lane-head') || lane;
+        var headerRect = header.getBoundingClientRect();
+
+        laneDrag.started = true;
+        laneDrag.grabDX = laneDrag.startX - headerRect.left;
+        laneDrag.grabDY = laneDrag.startY - headerRect.top;
+
+        var ghost = document.createElement('div');
+        ghost.className = 'lk-lane-ghost';
+        ghost.setAttribute('aria-hidden', 'true');
+        ghost.setAttribute('data-drop', 'same');
+        ghost.style.width = Math.max(1, Math.round(headerRect.width)) + 'px';
+
+        var clone = header.cloneNode(true);
+        clone.classList.remove('lk-lane-rail');
+        clone.removeAttribute('data-lane-index');
+        clone.removeAttribute('id');
+        clone.querySelectorAll('[id]').forEach(function (el) {
+            el.removeAttribute('id');
+        });
+        clone.querySelectorAll('a, button, input, select, textarea').forEach(function (el) {
+            el.setAttribute('tabindex', '-1');
+            el.setAttribute('draggable', 'false');
+            if ('disabled' in el) {
+                el.disabled = true;
+            }
+        });
+        clone.setAttribute('inert', '');
+        clone.setAttribute('aria-hidden', 'true');
+
+        try {
+            var computed = window.getComputedStyle(lane);
+            [
+                '--lk-accent', '--lk-accent-ink', '--lk-accent-soft', '--lk-accent-line',
+                '--lk-card-bg', '--lk-fg', '--lk-muted-fg', '--lk-border', '--lk-primary', '--lk-focus'
+            ].forEach(function (prop) {
+                var value = computed.getPropertyValue(prop);
+                if (value) {
+                    ghost.style.setProperty(prop, value.trim());
+                }
+            });
+        } catch (styleError) {
+            /* fall back to the default accent */
+        }
+
+        var hint = document.createElement('div');
+        hint.className = 'lk-lane-ghost-hint';
+        hint.textContent = lkT('Drag to a new position and release.');
+        ghost.appendChild(clone);
+        ghost.appendChild(hint);
+        document.body.appendChild(ghost);
+
+        laneDrag.ghost = ghost;
+        laneDrag.hint = hint;
+
+        lane.classList.add('is-lane-drag-origin');
+        lane.setAttribute('aria-grabbed', 'true');
+        document.body.classList.add('lk-is-lane-dragging');
+
+        var lanesContainer = region.querySelector('.lk-lanes');
+        if (lanesContainer) {
+            var line = document.createElement('div');
+            line.className = 'lk-lane-drop-line';
+            line.setAttribute('aria-hidden', 'true');
+            line.hidden = true;
+            var lineLabel = document.createElement('span');
+            lineLabel.className = 'lk-lane-drop-line-label';
+            line.appendChild(lineLabel);
+            lanesContainer.appendChild(line);
+            laneDrag.dropLine = line;
+            laneDrag.dropLineLabel = lineLabel;
+        }
+
+        try {
+            lane.setPointerCapture(event.pointerId);
+            laneDrag.captureSet = true;
+            laneDrag.captureTarget = lane;
+        } catch (captureError) {
+            laneDrag.captureSet = false;
+        }
+
+        try {
+            var selection = window.getSelection ? window.getSelection() : null;
+            if (selection && selection.removeAllRanges) {
+                selection.removeAllRanges();
+            }
+        } catch (selectionError) {
+            /* ignore */
+        }
+
+        updateLaneGhostPosition(event.clientX, event.clientY);
+        updateLaneDrop(event.clientX, event.clientY);
+        laneDrag.raf = window.requestAnimationFrame(laneAutoScrollTick);
+        announce(laneDrag.laneName
+            ? lkT('Started dragging big task "%s". Move up or down to reorder, release to drop, or press Escape to cancel.', laneDrag.laneName)
+            : lkT('Started dragging the big task. Move up or down to reorder, release to drop, or press Escape to cancel.'));
+    }
+
+    function updateLaneGhostPosition(x, y) {
+        if (!laneDrag || !laneDrag.ghost) {
+            return;
+        }
+        laneDrag.ghost.style.transform = 'translate3d('
+            + Math.round(x - laneDrag.grabDX) + 'px,'
+            + Math.round(y - laneDrag.grabDY) + 'px,0)';
+    }
+
+    function updateLaneDrop(x, y) {
+        if (!laneDrag || !laneDrag.started || laneDrag.cancelled) {
+            return;
+        }
+        var lanes = laneElements();
+        var others = [];
+        lanes.forEach(function (lane) {
+            if (lane !== laneDrag.lane) {
+                others.push(lane);
+            }
+        });
+
+        var hideLine = function () {
+            if (laneDrag && laneDrag.dropLine) {
+                laneDrag.dropLine.hidden = true;
+            }
+        };
+
+        if (!others.length) {
+            laneDrag.targetPosition = laneDrag.sourcePosition;
+            laneDrag.dropValid = false;
+            hideLine();
+            if (laneDrag.hint) {
+                laneDrag.hint.textContent = lkT('Release to cancel · still at position %d.', laneDrag.sourcePosition);
+            }
+            return;
+        }
+
+        // Compare the pointer with a compact anchor at the top of every other
+        // lane (mid-point of its header). Big lanes stay easy to reorder: no
+        // need to drag across the whole card area to cross a neighbour.
+        var insertBefore = others.length;
+        for (var i = 0; i < others.length; i++) {
+            var probe = others[i].querySelector('.lk-lane-head') || others[i];
+            var probeRect = probe.getBoundingClientRect();
+            var anchor = probeRect.top + Math.min(probeRect.height, 140) / 2;
+            if (y < anchor) {
+                insertBefore = i;
+                break;
+            }
+        }
+
+        var targetPosition = insertBefore + 1;
+        var valid = targetPosition !== laneDrag.sourcePosition;
+        laneDrag.targetPosition = targetPosition;
+        laneDrag.dropValid = valid;
+
+        var line = laneDrag.dropLine;
+        if (line) {
+            if (!valid) {
+                line.hidden = true;
+            } else {
+                var container = line.parentNode;
+                var containerRect = container.getBoundingClientRect();
+                var top;
+                if (insertBefore < others.length) {
+                    top = others[insertBefore].getBoundingClientRect().top - containerRect.top - 7;
+                } else {
+                    top = others[others.length - 1].getBoundingClientRect().bottom - containerRect.top + 7;
+                }
+                line.hidden = false;
+                line.style.top = Math.round(top) + 'px';
+                line.setAttribute('data-position', String(targetPosition));
+                if (laneDrag.dropLineLabel) {
+                    laneDrag.dropLineLabel.textContent = lkT('Position %d', targetPosition);
+                }
+            }
+        }
+
+        if (laneDrag.ghost) {
+            laneDrag.ghost.setAttribute('data-drop', valid ? 'valid' : 'same');
+        }
+        if (laneDrag.hint) {
+            laneDrag.hint.textContent = valid
+                ? lkT('Release to move to position %d.', targetPosition)
+                : lkT('Release to cancel · still at position %d.', laneDrag.sourcePosition);
+        }
+        if (laneDrag.announcedPosition !== targetPosition) {
+            laneDrag.announcedPosition = targetPosition;
+            if (valid) {
+                announce(lkT('Target position: %d of %d. Release to move.', targetPosition, lanes.length));
+            }
+        }
+    }
+
+    function laneAutoScrollTick() {
+        if (!laneDrag || !laneDrag.started || laneDrag.cancelled) {
+            return;
+        }
+        var y = laneDrag.lastY;
+        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        var edgeY = 64;
+        var deltaY = 0;
+        if (y < edgeY) {
+            deltaY = -Math.min(20, Math.ceil((edgeY - y) / 3));
+        } else if (y > viewportHeight - edgeY) {
+            deltaY = Math.min(20, Math.ceil((y - (viewportHeight - edgeY)) / 3));
+        }
+        if (deltaY) {
+            var beforeY = window.scrollY || window.pageYOffset || 0;
+            window.scrollBy(0, deltaY);
+            var afterY = window.scrollY || window.pageYOffset || 0;
+            if (afterY !== beforeY) {
+                updateLaneDrop(laneDrag.lastX, laneDrag.lastY);
+            }
+        }
+        laneDrag.raf = window.requestAnimationFrame(laneAutoScrollTick);
+    }
+
+    function onLanePointerMove(event) {
+        if (!laneDrag || event.pointerId !== laneDrag.pointerId) {
+            return;
+        }
+        laneDrag.lastX = event.clientX;
+        laneDrag.lastY = event.clientY;
+        if (!laneDrag.started) {
+            var dx = event.clientX - laneDrag.startX;
+            var dy = event.clientY - laneDrag.startY;
+            if (Math.sqrt(dx * dx + dy * dy) <= DRAG_THRESHOLD) {
+                return;
+            }
+            startLaneDrag(event);
+            if (!laneDrag || !laneDrag.started) {
+                return;
+            }
+        }
+        if (event.cancelable) {
+            event.preventDefault();
+        }
+        updateLaneGhostPosition(event.clientX, event.clientY);
+        updateLaneDrop(event.clientX, event.clientY);
+    }
+
+    function onLanePointerUp(event) {
+        if (!laneDrag || event.pointerId !== laneDrag.pointerId) {
+            return;
+        }
+        if (!laneDrag.started) {
+            cleanupLaneDrag();
+            return;
+        }
+        var x = typeof event.clientX === 'number' ? event.clientX : laneDrag.lastX;
+        var y = typeof event.clientY === 'number' ? event.clientY : laneDrag.lastY;
+        laneDrag.lastX = x;
+        laneDrag.lastY = y;
+        updateLaneDrop(x, y);
+        var valid = laneDrag.dropValid;
+        var targetPosition = laneDrag.targetPosition;
+        var laneId = laneDrag.laneId;
+        var sourcePosition = laneDrag.sourcePosition;
+        cleanupLaneDrag();
+        armClickSuppression(CLICK_SUPPRESS_MS);
+        if (valid) {
+            performLaneMove(laneId, targetPosition);
+        } else {
+            announce(lkT('Not moved. The big task is still at position %d.', sourcePosition));
+        }
+    }
+
+    function onLanePointerCancel(event) {
+        if (!laneDrag) {
+            return;
+        }
+        if (event && event.pointerId !== undefined && event.pointerId !== laneDrag.pointerId) {
+            return;
+        }
+        var started = laneDrag.started;
+        cleanupLaneDrag();
+        if (started) {
+            armClickSuppression(CLICK_SUPPRESS_MS);
+            announce(lkT('Drag cancelled.'));
+        }
+    }
+
+    function onLaneWindowBlur() {
+        if (!laneDrag) {
+            return;
+        }
+        var started = laneDrag.started;
+        cleanupLaneDrag();
+        if (started) {
+            armClickSuppression(CLICK_SUPPRESS_MS);
+        }
+    }
+
+    function onLaneDragKeyDown(event) {
+        if (!laneDrag) {
+            return;
+        }
+        if (event.key !== 'Escape' && event.key !== 'Esc') {
+            return;
+        }
+        if (!laneDrag.started) {
+            cleanupLaneDrag();
+            return;
+        }
+        var pointerId = laneDrag.pointerId;
+        if (event.cancelable) {
+            event.preventDefault();
+        }
+        event.stopPropagation();
+        cleanupLaneDrag();
+        armClickSuppression(120);
+        poisonNextClickForPointer(pointerId);
+        toast(lkT('Dragging cancelled.'), 'info');
+    }
+
+    function cleanupLaneDrag() {
+        if (!laneDrag) {
+            return;
+        }
+        var d = laneDrag;
+        laneDrag = null;
+        window.removeEventListener('pointermove', onLanePointerMove);
+        window.removeEventListener('pointerup', onLanePointerUp);
+        window.removeEventListener('pointercancel', onLanePointerCancel);
+        window.removeEventListener('blur', onLaneWindowBlur);
+        window.removeEventListener('keydown', onLaneDragKeyDown, true);
+        if (d.raf) {
+            window.cancelAnimationFrame(d.raf);
+            d.raf = 0;
+        }
+        if (d.captureSet && d.captureTarget) {
+            try {
+                if (d.captureTarget.hasPointerCapture && d.captureTarget.hasPointerCapture(d.pointerId)) {
+                    d.captureTarget.releasePointerCapture(d.pointerId);
+                }
+            } catch (releaseError) {
+                /* pointer capture is released automatically on pointerup */
+            }
+        }
+        if (d.lane) {
+            d.lane.classList.remove('is-lane-drag-origin');
+            d.lane.removeAttribute('aria-grabbed');
+        }
+        document.body.classList.remove('lk-is-lane-dragging');
+        if (d.ghost && d.ghost.parentNode) {
+            d.ghost.parentNode.removeChild(d.ghost);
+        }
+        if (d.dropLine && d.dropLine.parentNode) {
+            d.dropLine.parentNode.removeChild(d.dropLine);
+        }
+    }
+
+    async function performLaneMove(laneId, targetPosition) {
+        if (!canWrite || busyCount > 0) {
+            return;
+        }
+        var id = toId(laneId);
+        var position = parseInt(targetPosition, 10);
+        if (!id || !isFinite(position) || position < 1) {
+            return;
+        }
+        if (!urls.moveLane) {
+            toast(lkT('The move endpoint URL is missing. Refresh the page and try again.'), 'error');
+            return;
+        }
+        beginBusy();
+        var payload;
+        try {
+            var params = new URLSearchParams();
+            params.set('csrf_token', getCsrfToken());
+            params.set('swimlane_id', id);
+            params.set('position', String(position));
+            payload = await postForm(urls.moveLane, params);
+        } catch (error) {
+            endBusy();
+            toast((error && error.message) ? error.message : lkT('Failed to reorder big tasks. Refresh the board and try again.'), 'error');
+            try {
+                await refreshBoard();
+            } catch (refreshError) {
+                toast(lkT('Failed to refresh board state. Refresh the page manually to confirm.'), 'error');
+            }
+            return;
+        }
+        endBusy();
+        var refreshFailed = false;
+        try {
+            await refreshBoard({ flashLaneId: id });
+        } catch (refreshError) {
+            refreshFailed = true;
+        }
+        if (payload && payload.changed === false) {
+            toast((payload && payload.message) || lkT('The big task is already at this position.'), 'info');
+        } else {
+            toast((payload && payload.message) || lkT('Big task order updated'), 'success');
+        }
+        if (refreshFailed) {
+            toast(lkT('The big task order was saved, but the board refresh failed. Refresh the page manually to see the latest state.'), 'error');
+        }
+    }
+
+    function moveLaneFromButton(button) {
+        if (!button || button.disabled) {
+            return;
+        }
+        var laneId = button.getAttribute('data-swimlane-id') || '';
+        var position = button.getAttribute('data-position') || '';
+        if (!laneId || !position) {
+            return;
+        }
+        performLaneMove(laneId, position);
+    }
+
+    /* ---------------------------------------------------------------------
      * Event routing
      * ------------------------------------------------------------------- */
     function onAppClick(event) {
@@ -2039,6 +2854,19 @@
         }
         var target = event.target instanceof Element ? event.target : null;
         if (!target) {
+            return;
+        }
+        // Tag dropdown: a click outside an open picker closes it. The trigger
+        // toggle below runs afterwards so switching pickers stays a single click.
+        app.querySelectorAll('[data-tag-picker].is-open').forEach(function (picker) {
+            if (!picker.contains(target)) {
+                setTagPickerOpen(picker, false);
+            }
+        });
+        var tagToggle = target.closest('[data-tag-toggle]');
+        if (tagToggle && app.contains(tagToggle)) {
+            event.preventDefault();
+            toggleTagPicker(tagToggle);
             return;
         }
         // Progress quick presets inside #lk-progress-dialog.
@@ -2080,7 +2908,8 @@
         var action = trigger.getAttribute('data-action') || '';
         if (action === 'new-lane' || action === 'edit-lane' || action === 'delete-lane'
             || action === 'new-parent' || action === 'new-child' || action === 'unlink-child'
-            || action === 'edit-progress' || action === 'add-comment' || action === 'archive-lane') {
+            || action === 'edit-progress' || action === 'add-comment' || action === 'archive-lane'
+            || action === 'archive-card' || action === 'edit-card') {
             rememberDialogTrigger(action, trigger);
         }
         switch (action) {
@@ -2187,6 +3016,21 @@
                     openArchiveLaneConfirm(trigger);
                 }
                 break;
+            case 'archive-card':
+                if (canWrite) {
+                    openArchiveCardConfirm(trigger);
+                }
+                break;
+            case 'edit-card':
+                if (canWrite) {
+                    openEditCardDialog(trigger);
+                }
+                break;
+            case 'move-lane':
+                if (canWrite) {
+                    moveLaneFromButton(trigger.closest('button') || trigger);
+                }
+                break;
             case 'toggle-lane':
                 toggleLane(trigger);
                 break;
@@ -2231,6 +3075,35 @@
         }
         if (target.id === 'lk-progress-range' || target.id === 'lk-progress-number') {
             syncProgressFromInput(target);
+            return;
+        }
+        if (target.matches && target.matches('[data-tag-picker] input[name="tags[]"]')) {
+            updateTagPickerSummary(tagPickerOf(target));
+        }
+    }
+
+    function onAppKeyDown(event) {
+        if (event.defaultPrevented || !app) {
+            return;
+        }
+        if (event.key !== 'Escape' && event.key !== 'Esc') {
+            return;
+        }
+        var openPicker = app.querySelector('[data-tag-picker].is-open');
+        if (!openPicker) {
+            return;
+        }
+        // Escape only closes the dropdown; the surrounding dialog stays open.
+        event.preventDefault();
+        event.stopPropagation();
+        setTagPickerOpen(openPicker, false);
+        var trigger = openPicker.querySelector('[data-tag-toggle]');
+        if (trigger) {
+            try {
+                trigger.focus({ preventScroll: true });
+            } catch (focusError) {
+                trigger.focus();
+            }
         }
     }
 
@@ -2663,14 +3536,19 @@
             updateProgress: app.dataset.updateProgressUrl || '',
             addComment: app.dataset.addCommentUrl || '',
             archiveLane: app.dataset.archiveLaneUrl || '',
-            restoreLane: app.dataset.restoreLaneUrl || ''
+            archiveCard: app.dataset.archiveCardUrl || '',
+            restoreLane: app.dataset.restoreLaneUrl || '',
+            moveLane: app.dataset.moveLaneUrl || '',
+            updateCard: app.dataset.updateCardUrl || ''
         };
 
         collapsedIds = loadCollapsedIds();
         applyCollapsedState();
         hardenDraggables();
+        syncTagPickers();
 
         region.addEventListener('pointerdown', onPointerDown);
+        region.addEventListener('pointerdown', onLanePointerDown);
         // Chrome tries native link/text drag first without this; keep the board
         // on Pointer Events only.
         region.addEventListener('dragstart', function (event) {
@@ -2680,6 +3558,12 @@
         app.addEventListener('submit', onAppSubmit);
         app.addEventListener('input', onAppInput);
         app.addEventListener('change', onAppInput);
+        app.addEventListener('keydown', onAppKeyDown, true);
+        window.addEventListener('resize', scheduleTagPickerPosition);
+        window.addEventListener('scroll', scheduleTagPickerPosition, true);
+        // The dialog opening animation temporarily establishes a containing
+        // block, so re-anchor an already-open tag panel once it has finished.
+        app.addEventListener('animationend', scheduleTagPickerPosition);
         window.addEventListener('click', onSuppressClick, true);
 
         bindDialog(document.getElementById('lk-lane-dialog'));
@@ -2688,6 +3572,7 @@
         bindDialog(document.getElementById('lk-progress-dialog'));
         bindDialog(document.getElementById('lk-comment-dialog'));
         bindDialog(document.getElementById('lk-confirm-dialog'));
+        bindDialog(document.getElementById('lk-card-dialog'));
 
         app.dataset.lkReady = '1';
     }

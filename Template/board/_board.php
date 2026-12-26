@@ -27,6 +27,11 @@ $lkColumns = is_array($columns ?? null) && $columns !== []
 $lkSummary = is_array($lkBoard['summary'] ?? null) ? $lkBoard['summary'] : [];
 $lkColors = is_array($colors ?? null) ? $colors : [];
 $lkUrls = is_array($urls ?? null) ? $urls : [];
+$lkProjectTags = is_array($project_tags ?? null) ? array_values($project_tags) : [];
+$lkProjectTagsJson = json_encode($lkProjectTags, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+if ($lkProjectTagsJson === false) {
+    $lkProjectTagsJson = '[]';
+}
 
 $lkE = function ($value): string {
     return $this->text->e((string) $value);
@@ -44,6 +49,23 @@ foreach ($lkColumns as $lkI => $lkColumn) {
     $lkColumnIndex[(int) ($lkColumn['id'] ?? 0)] = (int) $lkI;
 }
 $lkLastColumnId = $lkColumnCount > 0 ? (int) ($lkColumns[$lkColumnCount - 1]['id'] ?? 0) : 0;
+// "Done" columns are every column sharing the highest position (same rule as
+// LeanKanbanModel::getDoneColumnIds()) — used for card archive eligibility.
+$lkDoneColumnIds = [];
+$lkLastColumnPosition = null;
+foreach ($lkColumns as $lkDoneProbe) {
+    $lkDonePos = (int) ($lkDoneProbe['position'] ?? 0);
+    if ($lkLastColumnPosition === null || $lkDonePos > $lkLastColumnPosition) {
+        $lkLastColumnPosition = $lkDonePos;
+    }
+}
+if ($lkLastColumnPosition !== null) {
+    foreach ($lkColumns as $lkDoneProbe) {
+        if ((int) ($lkDoneProbe['position'] ?? 0) === $lkLastColumnPosition) {
+            $lkDoneColumnIds[(int) ($lkDoneProbe['id'] ?? 0)] = true;
+        }
+    }
+}
 
 // The visual summary block is gone (v1.2.0); keep the payload for tests/debug
 // on .lk-board[data-summary] and reuse the lane count in the matrix corner.
@@ -61,6 +83,7 @@ if ($lkSummaryJson === false) {
     $lkSummaryJson = '{}';
 }
 $lkArchiveCount = $lkNum($lkBoard['archive_count'] ?? 0);
+$lkCardArchiveCount = $lkNum($lkBoard['card_archive_count'] ?? 0);
 $lkUrl = static function (string $key) use ($lkUrls): string {
     return html_entity_decode((string) ($lkUrls[$key] ?? ''), ENT_QUOTES | ENT_HTML5, 'UTF-8');
 };
@@ -124,6 +147,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
     $lkColumnIndex,
     $lkColumnCount,
     $lkLastColumnId,
+    $lkDoneColumnIds,
     $lkColors,
     $lkTaskUrl
 ): string {
@@ -152,7 +176,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
 
     $due = (int) ($task['date_due'] ?? 0);
     $dueLabel = $due > 0 ? (string) $this->dt->date($due) : '';
-    $isDoneColumn = $lkLastColumnId > 0 && $columnId === $lkLastColumnId;
+    $isDoneColumn = isset($lkDoneColumnIds[$columnId]);
     $isOverdue = $due > 0 && ! $isDoneColumn && $due < strtotime('today');
 
     $nbSubtasks = $lkNum($task['nb_subtasks'] ?? 0);
@@ -179,6 +203,10 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
     $shownTags = array_slice($tags, 0, 2);
     $moreTags = count($tags) - count($shownTags);
     $allTagNames = implode(t(', '), array_map(static fn (array $tag): string => $tag['name'], $tags));
+    $tagNamesJson = json_encode(array_map(static fn (array $tag): string => $tag['name'], $tags), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT);
+    if ($tagNamesJson === false) {
+        $tagNamesJson = '[]';
+    }
 
     $prevColumn = $columnIndex > 0 ? ($lkColumns[$columnIndex - 1] ?? null) : null;
     $nextColumn = ($columnIndex >= 0 && $columnIndex < $lkColumnCount - 1) ? ($lkColumns[$columnIndex + 1] ?? null) : null;
@@ -205,6 +233,8 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
              data-swimlane-id="<?= $swimlaneId ?>"
              data-title="<?= $lkE($title) ?>"
              data-color-id="<?= $lkE($colorId) ?>"
+             data-description="<?= $lkE((string) ($task['description'] ?? '')) ?>"
+             data-tags="<?= $lkE($tagNamesJson) ?>"
              data-progress="<?= $lkProgress ?>"
              data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>"
              data-comment-count="<?= $lkNbComments ?>"
@@ -217,6 +247,11 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
             <?php endif; ?>
             <?php if ($lkCanWrite): ?>
                 <span class="lk-card-grip" title="<?= $lkA('Drag to move card') ?>" aria-hidden="true"><i class="fa fa-arrows" aria-hidden="true"></i></span>
+            <?php endif; ?>
+            <?php if ($lkCanWrite && $isDoneColumn): ?>
+                <button type="button" class="lk-card-archive-btn" data-action="archive-card" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" data-task-kind="<?= $kind ?>" aria-label="<?= $lkA('Archive %s #%d: %s', $kindLabel, $taskId, $title) ?>" title="<?= $lkA('Archive %s #%d: %s', $kindLabel, $taskId, $title) ?>">
+                    <i class="fa fa-archive" aria-hidden="true"></i><span><?= t('Archive') ?></span>
+                </button>
             <?php endif; ?>
         </div>
         <h4 class="lk-card-title" id="lk-card-title-<?= $taskId ?>">
@@ -303,6 +338,11 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                     </button>
                 </span>
             <?php endif; ?>
+            <?php if ($lkCanWrite): ?>
+                <button type="button" class="lk-card-action lk-card-action--edit" data-action="edit-card" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" aria-label="<?= $lkA('Edit card "%s"', $title) ?>" title="<?= $lkA('Edit card "%s"', $title) ?>">
+                    <i class="fa fa-pencil" aria-hidden="true"></i><span><?= t('Edit') ?></span>
+                </button>
+            <?php endif; ?>
             <a class="lk-card-action lk-card-action--link" href="<?= $taskUrl ?>" draggable="false" aria-label="<?= $lkA('View details for %s #%d', $kindLabel, $taskId) ?>" title="<?= $lkA('View details for %s #%d', $kindLabel, $taskId) ?>">
                 <span><?= t('Details') ?></span><i class="fa fa-angle-right" aria-hidden="true"></i>
             </a>
@@ -314,12 +354,17 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
 ?>
 <div class="lk-board"
      data-summary="<?= $lkE($lkSummaryJson) ?>"
-     data-archive-count="<?= $lkArchiveCount ?>">
+     data-archive-count="<?= $lkArchiveCount ?>"
+     data-card-archive-count="<?= $lkCardArchiveCount ?>"
+     data-project-tags="<?= $lkE($lkProjectTagsJson) ?>">
 
     <div class="lk-toolbar">
         <div class="lk-toolbar-actions">
-            <a class="lk-btn lk-btn--ghost lk-btn--sm lk-toolbar-archive" href="<?= $lkE($lkArchiveUrl) ?>" data-archive-count="<?= $lkArchiveCount ?>" aria-label="<?= $lkA('Archive: %d archived big tasks', $lkArchiveCount) ?>" title="<?= $lkA('View archived big tasks and completed history') ?>">
+            <a class="lk-btn lk-btn--ghost lk-btn--sm lk-toolbar-archive" href="<?= $lkE($lkArchiveUrl) ?>" data-archive-count="<?= $lkArchiveCount ?>" data-card-archive-count="<?= $lkCardArchiveCount ?>" aria-label="<?= $lkA('Archive: %d archived big tasks', $lkArchiveCount) ?>" title="<?= $lkA('View archived big tasks and completed history') ?>">
                 <i class="fa fa-archive" aria-hidden="true"></i><span><?= t('View archive') ?></span><span class="lk-toolbar-badge"><?= $lkArchiveCount ?></span>
+                <?php if ($lkCardArchiveCount > 0): ?>
+                    <span class="lk-toolbar-badge lk-toolbar-badge--cards" title="<?= $lkA('Archived cards: %d', $lkCardArchiveCount) ?>">+<?= $lkCardArchiveCount ?></span>
+                <?php endif; ?>
             </a>
             <?php if ($lkCanWrite): ?>
                 <button type="button" class="lk-btn lk-btn--primary lk-btn--sm" data-action="new-lane" aria-label="<?= $lkA('New big task') ?>" title="<?= $lkA('New big task') ?>">
@@ -413,6 +458,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                     </div>
                 </div>
                 <div class="lk-lanes">
+                <?php $lkLaneCount = count($lkLanes); ?>
                 <?php foreach ($lkLanes as $lkLaneIndex => $lkLane): ?>
                     <?php
                     $lkLaneId = (int) ($lkLane['id'] ?? 0);
@@ -426,6 +472,7 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                     $lkStatTotal = $lkNum($lkStats['total_cards'] ?? 0);
                     $lkStatDone = $lkNum($lkStats['done_cards'] ?? 0);
                     $lkLanePercent = max(0, min(100, (int) ($lkStats['percent'] ?? 0)));
+                    $lkLaneArchived = array_key_exists('closed_cards', $lkLane) ? $lkNum($lkLane['closed_cards']) : 0;
                     $lkLaneColumns = is_array($lkLane['columns'] ?? null) ? $lkLane['columns'] : [];
                     $lkLaneColumnsById = [];
                     foreach ($lkLaneColumns as $lkLaneColumn) {
@@ -441,14 +488,38 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                     <section class="lk-lane"
                              data-swimlane-id="<?= $lkLaneId ?>"
                              data-accent="<?= $lkAccent ?>"
+                             data-lane-position="<?= (int) ($lkLane['position'] ?? ($lkLaneIndex + 1)) ?>"
                              data-lane-name="<?= $lkE($lkLaneName) ?>"
                              data-lane-description="<?= $lkE($lkLaneDesc) ?>"
                              aria-labelledby="lk-lane-title-<?= $lkLaneId ?>">
                         <header class="lk-lane-head lk-lane-rail" data-lane-index="<?= str_pad((string) ($lkLaneIndex + 1), 2, '0', STR_PAD_LEFT) ?>">
                             <div class="lk-lane-heading">
                                 <div class="lk-lane-kicker">
+                                    <?php if ($lkCanWrite): ?>
+                                        <?php
+                                        $lkLaneUpTarget = $lkLaneIndex; // 1-based position when moving up
+                                        $lkLaneDownTarget = $lkLaneIndex + 2; // 1-based position when moving down
+                                        $lkLaneUpLabel = $lkLaneIndex > 0
+                                            ? e('Move big task "%s" up to position %d', $lkLaneName, $lkLaneUpTarget)
+                                            : e('Big task "%s" is already first and cannot move up', $lkLaneName);
+                                        $lkLaneDownLabel = $lkLaneIndex < $lkLaneCount - 1
+                                            ? e('Move big task "%s" down to position %d', $lkLaneName, $lkLaneDownTarget)
+                                            : e('Big task "%s" is already last and cannot move down', $lkLaneName);
+                                        ?>
+                                        <span class="lk-lane-reorder" role="group" aria-label="<?= $lkA('Reorder big task "%s"', $lkLaneName) ?>">
+                                            <span class="lk-lane-grip" data-lane-grip title="<?= $lkA('Drag to reorder big task') ?>" aria-hidden="true"><i class="fa fa-bars" aria-hidden="true"></i></span>
+                                            <button type="button" class="lk-lane-move" data-action="move-lane" data-swimlane-id="<?= $lkLaneId ?>" data-position="<?= $lkLaneIndex > 0 ? $lkLaneIndex : '' ?>" aria-label="<?= $lkE($lkLaneUpLabel) ?>" title="<?= $lkE($lkLaneUpLabel) ?>"<?= $lkLaneIndex > 0 ? '' : ' disabled' ?>>
+                                                <i class="fa fa-arrow-up" aria-hidden="true"></i>
+                                            </button>
+                                            <button type="button" class="lk-lane-move" data-action="move-lane" data-swimlane-id="<?= $lkLaneId ?>" data-position="<?= $lkLaneIndex < $lkLaneCount - 1 ? $lkLaneDownTarget : '' ?>" aria-label="<?= $lkE($lkLaneDownLabel) ?>" title="<?= $lkE($lkLaneDownLabel) ?>"<?= $lkLaneIndex < $lkLaneCount - 1 ? '' : ' disabled' ?>>
+                                                <i class="fa fa-arrow-down" aria-hidden="true"></i>
+                                            </button>
+                                        </span>
+                                    <?php endif; ?>
                                     <span class="lk-lane-index"><span class="lk-lane-dot" aria-hidden="true"></span><?= $lkLaneKicker ?></span>
-                                    <?php if ($lkStatTotal === 0): ?>
+                                    <?php if ($lkStatTotal === 0 && $lkLaneArchived > 0): ?>
+                                        <span class="lk-lane-flag lk-lane-flag--archived"><i class="fa fa-archive" aria-hidden="true"></i> <?= t('All cards archived') ?></span>
+                                    <?php elseif ($lkStatTotal === 0): ?>
                                         <span class="lk-lane-flag"><?= t('Empty swimlane') ?></span>
                                     <?php elseif ($lkLaneDone): ?>
                                         <span class="lk-lane-flag lk-lane-flag--done"><i class="fa fa-check" aria-hidden="true"></i> <?= t('All delivered') ?></span>
@@ -501,6 +572,10 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                                         <span class="lk-stat"><?= t('Total:') ?> <strong><?= $lkStatTotal ?></strong> <?= t('cards') ?></span>
                                         <span class="lk-stat-sep" aria-hidden="true">·</span>
                                         <span class="lk-stat"><?= t('Delivered:') ?> <strong><?= $lkStatDone ?></strong></span>
+                                        <?php if ($lkLaneArchived > 0): ?>
+                                            <span class="lk-stat-sep" aria-hidden="true">·</span>
+                                            <span class="lk-stat lk-stat--archived"><i class="fa fa-archive" aria-hidden="true"></i> <?= t('Archived') ?>: <strong><?= $lkLaneArchived ?></strong></span>
+                                        <?php endif; ?>
                                     </p>
                                 </div>
                                 <?php if ($lkCanWrite): ?>
@@ -529,7 +604,9 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                             </div>
                         </header>
                         <div class="lk-lane-body">
-                            <?php if ($lkStatTotal === 0): ?>
+                            <?php if ($lkStatTotal === 0 && $lkLaneArchived > 0): ?>
+                                <p class="lk-lane-onboarding lk-lane-onboarding--archived"><i class="fa fa-archive" aria-hidden="true"></i><span><?= t('All cards in this big task are archived. Restore them from Archive when needed.') ?></span></p>
+                            <?php elseif ($lkStatTotal === 0): ?>
                                 <p class="lk-lane-onboarding"><i class="fa fa-lightbulb-o" aria-hidden="true"></i><span><?= t('This swimlane has no parent cards yet. Click "＋ Add parent card" at the bottom of any column on the right to start breaking down work.') ?></span></p>
                             <?php endif; ?>
                             <div class="lk-lane-columns">
