@@ -22,7 +22,7 @@ class Plugin extends Base
      *
      * @var string[]
      */
-    private const READ_ACTIONS = ['show', 'board', 'archive'];
+    private const READ_ACTIONS = ['show', 'board', 'card', 'archive'];
 
     /**
      * Initialize the plugin.
@@ -117,7 +117,7 @@ class Plugin extends Base
      */
     public function getPluginVersion()
     {
-        return '1.2.9';
+        return '1.3.0';
     }
 
     /**

@@ -556,6 +556,190 @@ class LeanKanbanModel extends Base
     }
 
     /**
+     * Lightweight render context for the single-card refresh endpoint.
+     *
+     * Ordinary card edits/creates may refresh only the affected card fragment.
+     * Board, lane and column aggregates intentionally stay untouched until the
+     * next full board read; this method therefore loads only the target task
+     * and the immediate context the card partial needs.
+     *
+     * @param  int $projectId
+     * @param  int $taskId
+     * @return array{task:array,kind:string,parent_id:int,parent_title:string,children_total:int,columns:array,meta_fields:array}|null
+     */
+    public function getCardRefreshData(int $projectId, int $taskId): ?array
+    {
+        if ($projectId <= 0 || $taskId <= 0) {
+            return null;
+        }
+
+        try {
+            $columns = $this->sortByPositionThenId($this->columnModel->getAll($projectId));
+            $columnsById = [];
+            $columnIds = [];
+            foreach ($columns as $column) {
+                $columnId = (int) ($column['id'] ?? 0);
+                if ($columnId > 0) {
+                    $columnsById[$columnId] = true;
+                    $columnIds[] = $columnId;
+                }
+            }
+
+            $row = $this->taskFinderModel->getExtendedQuery()
+                ->eq(TaskModel::TABLE.'.project_id', $projectId)
+                ->eq(TaskModel::TABLE.'.id', $taskId)
+                ->findOne();
+            if (empty($row) || ! $this->toBool($row['is_active'] ?? false)) {
+                return null;
+            }
+
+            $columnId = (int) ($row['column_id'] ?? 0);
+            $laneId = (int) ($row['swimlane_id'] ?? 0);
+            if (! isset($columnsById[$columnId]) || $laneId <= 0) {
+                return null;
+            }
+
+            $lane = $this->swimlaneModel->getById($laneId);
+            if (empty($lane)
+                || (int) ($lane['project_id'] ?? 0) !== $projectId
+                || ! $this->toBool($lane['is_active'] ?? false)
+            ) {
+                return null;
+            }
+
+            $kind = 'parent';
+            $parentId = $taskId;
+            $parentTitle = (string) ($row['title'] ?? '');
+            $childrenTotal = 0;
+
+            $link = $this->getLinkByChildId($taskId);
+            if (! empty($link) && (int) ($link['project_id'] ?? 0) === $projectId) {
+                $parentId = (int) ($link['parent_task_id'] ?? 0);
+                $parent = $parentId > 0 ? $this->taskFinderModel->getById($parentId) : null;
+                if (empty($parent)
+                    || (int) ($parent['project_id'] ?? 0) !== $projectId
+                    || $this->isChild($parentId)
+                ) {
+                    // The full board would clean/reclassify an invalid relation.
+                    // Fall back to that authoritative path instead of guessing.
+                    return null;
+                }
+                $kind = 'child';
+                $parentTitle = (string) ($parent['title'] ?? '');
+            } elseif ($this->isChild($taskId)) {
+                return null;
+            } else {
+                $childrenTotal = $this->countActiveBoardChildren(
+                    $projectId,
+                    $taskId,
+                    $laneId,
+                    $columnIds
+                );
+            }
+
+            $taskIds = [$taskId];
+            $tagsByTask = $this->loadTags($taskIds);
+            $progressByTask = $this->getProgressForTasks($projectId, [$row]);
+            $commentsByTask = $this->getCommentCounts($taskIds);
+            $metaFields = $this->getCardMetaFields($projectId);
+            $metaValuesByTask = $this->getCardMetaValues($taskIds);
+
+            $task = $this->normalizeTask(
+                $row,
+                isset($tagsByTask[$taskId]) ? $tagsByTask[$taskId] : [],
+                isset($progressByTask[$taskId]) ? $progressByTask[$taskId] : [],
+                isset($commentsByTask[$taskId]) ? (int) $commentsByTask[$taskId] : 0,
+                isset($metaValuesByTask[$taskId]) ? $metaValuesByTask[$taskId] : [],
+                $metaFields
+            );
+
+            $flatColumns = [];
+            foreach ($columns as $column) {
+                $flatColumns[] = [
+                    'id' => (int) ($column['id'] ?? 0),
+                    'title' => (string) ($column['title'] ?? ''),
+                    'position' => (int) ($column['position'] ?? 0),
+                ];
+            }
+
+            return [
+                'task' => $task,
+                'kind' => $kind,
+                'parent_id' => $parentId,
+                'parent_title' => $parentTitle,
+                'children_total' => $childrenTotal,
+                'columns' => $flatColumns,
+                'meta_fields' => $metaFields,
+            ];
+        } catch (\Throwable $e) {
+            $this->logger->error('LeanKanban: unable to load card refresh data: '.$e->getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Count active board child cards of a parent in one swimlane.
+     *
+     * This mirrors the "Child cards: N" chip on the full board (same swimlane,
+     * active task, existing project column). Rare invalid native-link rows are
+     * handled by the full board's link cleanup; an ordinary successful create
+     * always produces a valid relation.
+     *
+     * @param  int   $projectId
+     * @param  int   $parentId
+     * @param  int   $laneId
+     * @param  int[] $columnIds
+     * @return int
+     */
+    private function countActiveBoardChildren(int $projectId, int $parentId, int $laneId, array $columnIds): int
+    {
+        if ($parentId <= 0 || $laneId <= 0 || $columnIds === []) {
+            return 0;
+        }
+
+        $ids = $this->getRelationLinkIds();
+        if ($ids['parent_of'] <= 0) {
+            return 0;
+        }
+
+        $links = $this->db->table(TaskLinkModel::TABLE)
+            ->columns('opposite_task_id')
+            ->eq('link_id', $ids['parent_of'])
+            ->eq('task_id', $parentId)
+            ->findAll();
+
+        $childIds = [];
+        foreach ((array) $links as $link) {
+            $childId = (int) ($link['opposite_task_id'] ?? 0);
+            if ($childId > 0) {
+                $childIds[$childId] = $childId;
+            }
+        }
+        if ($childIds === []) {
+            return 0;
+        }
+
+        $rows = $this->db->table(TaskModel::TABLE)
+            ->columns('id')
+            ->eq('project_id', $projectId)
+            ->eq('swimlane_id', $laneId)
+            ->eq('is_active', 1)
+            ->in('id', array_values($childIds))
+            ->in('column_id', array_values($columnIds))
+            ->findAll();
+
+        $counted = [];
+        foreach ((array) $rows as $row) {
+            $id = (int) ($row['id'] ?? 0);
+            if ($id > 0) {
+                $counted[$id] = true;
+            }
+        }
+
+        return count($counted);
+    }
+
+    /**
      * MetaMagik custom field definitions available to this project's cards.
      *
      * The MetaMagik plugin owns the `metadata_types` table. It is optional:

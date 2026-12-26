@@ -58,6 +58,42 @@ class LeanKanbanController extends BaseController
     }
 
     /**
+     * One card's HTML, used after ordinary card edits/creates.
+     *
+     * This is deliberately card-only: board, lane and column aggregates are
+     * not recalculated here and may stay stale until the next full board
+     * refresh. On an unknown/inactive card, respond 404 so the client falls
+     * back to the full board read.
+     */
+    public function card(): void
+    {
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+        $taskId = $this->request->getIntegerParam('task_id');
+
+        $card = $taskId > 0
+            ? $this->leanKanbanModel->getCardRefreshData($projectId, $taskId)
+            : null;
+
+        if ($card === null) {
+            $this->response->html('', 404);
+            return;
+        }
+
+        $this->response->html($this->template->render('LeanKanban:board/_card', [
+            'task' => $card['task'],
+            'kind' => $card['kind'],
+            'parentId' => $card['parent_id'],
+            'parentTitle' => $card['parent_title'],
+            'childrenTotal' => $card['children_total'],
+            'columns' => $card['columns'],
+            'colors' => $this->colorModel->getList(),
+            'meta_fields' => $card['meta_fields'],
+            'can_write' => $this->canWrite($projectId),
+        ]));
+    }
+
+    /**
      * Archive page: every archived (inactive) lane with its cards, plus the
      * restore form. Read-only users can access it as well.
      */
@@ -412,6 +448,8 @@ class LeanKanbanController extends BaseController
         $this->respondJson([
             'ok' => true,
             'task_id' => $taskId,
+            'swimlane_id' => $swimlaneId,
+            'column_id' => $columnId,
             'tags' => $tagNames,
             'date_started' => $dateResult['date_started'],
             'date_due' => $dateResult['date_due'],
@@ -1696,6 +1734,7 @@ class LeanKanbanController extends BaseController
         return [
             'show' => $url('show'),
             'board' => $url('board'),
+            'card' => $url('card'),
             'archive' => $url('archive'),
             'create_lane' => $url('createLane'),
             'update_lane' => $url('updateLane'),

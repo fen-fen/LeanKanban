@@ -1644,7 +1644,7 @@
         var flash = flashForSuccess(kind, form, payload);
         var refreshFailed = false;
         try {
-            await refreshBoard(flash);
+            await refreshAfterFormWrite(kind, payload, flash);
         } catch (refreshError) {
             refreshFailed = true;
         }
@@ -1789,14 +1789,17 @@
         }
     }
 
-    function refreshBoard(options) {
-        var opts = options || {};
-        var run = function () {
-            return doRefreshBoard(opts);
-        };
+    function enqueueRefresh(run) {
         var result = refreshTail.then(run, run);
         refreshTail = result.catch(function () { /* keep the queue alive */ });
         return result;
+    }
+
+    function refreshBoard(options) {
+        var opts = options || {};
+        return enqueueRefresh(function () {
+            return doRefreshBoard(opts);
+        });
     }
 
     async function doRefreshBoard(options) {
@@ -1841,6 +1844,211 @@
         }
         flashTargets(options || {});
         focusRefreshFallback();
+    }
+
+    function cardRefreshUrl(taskId) {
+        var separator = urls.card.indexOf('?') === -1 ? '?' : '&';
+        return urls.card + separator + 'task_id=' + encodeURIComponent(taskId);
+    }
+
+    function parseCardFragment(html, expectedTaskId) {
+        if (typeof html !== 'string' || html.trim() === '' || html.indexOf('lk-card') === -1) {
+            throw new Error('Unexpected card refresh response.');
+        }
+        var template = document.createElement('template');
+        template.innerHTML = html;
+        var card = null;
+        var nodes = template.content.childNodes;
+        for (var i = 0; i < nodes.length; i++) {
+            var node = nodes[i];
+            if (node.nodeType === 3) {
+                if (node.nodeValue && node.nodeValue.trim() !== '') {
+                    throw new Error('Unexpected text in card refresh response.');
+                }
+                continue;
+            }
+            if (node.nodeType !== 1 || card !== null) {
+                throw new Error('Unexpected markup in card refresh response.');
+            }
+            card = node;
+        }
+        if (!card
+            || !card.classList.contains('lk-card')
+            || card.getAttribute('data-task-id') !== String(expectedTaskId)
+        ) {
+            throw new Error('Card refresh response did not contain the expected card.');
+        }
+        var kind = card.getAttribute('data-card-kind');
+        if (kind !== 'parent' && kind !== 'child') {
+            throw new Error('Card refresh response had an invalid card kind.');
+        }
+        return card;
+    }
+
+    /**
+     * Refresh one card/one newly inserted card. Any unexpected server state
+     * throws so the caller can fall back to the existing whole-board refresh.
+     * Aggregates (lane/column totals, parent child-count chip, etc.) are
+     * intentionally not updated here.
+     */
+    async function doRefreshCard(mode, taskId, payload, flash) {
+        if (!urls.card) {
+            throw new Error('The card refresh URL is missing.');
+        }
+
+        beginBusy();
+        try {
+            var response;
+            try {
+                response = await window.fetch(cardRefreshUrl(taskId), {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    headers: {
+                        'X-Requested-With': 'XMLHttpRequest',
+                        'Accept': 'text/html'
+                    }
+                });
+            } catch (networkError) {
+                throw new Error('Card refresh network error.');
+            }
+            if (!response.ok) {
+                throw new Error('Card refresh failed with HTTP ' + response.status + '.');
+            }
+            var card = parseCardFragment(await response.text(), taskId);
+            var cardKind = card.getAttribute('data-card-kind');
+
+            if (mode === 'replace') {
+                var oldCards = region.querySelectorAll('.lk-card[data-task-id="' + taskId + '"]');
+                if (oldCards.length !== 1) {
+                    throw new Error('The card to replace was not found.');
+                }
+                var oldCard = oldCards[0];
+                if (oldCard.getAttribute('data-card-kind') !== cardKind
+                    || oldCard.getAttribute('data-column-id') !== card.getAttribute('data-column-id')
+                    || oldCard.getAttribute('data-swimlane-id') !== card.getAttribute('data-swimlane-id')
+                ) {
+                    throw new Error('The card moved or changed kind while it was being refreshed.');
+                }
+                oldCard.parentNode.replaceChild(card, oldCard);
+            } else if (mode === 'append-child') {
+                var parentId = toId(payload && payload.parent_task_id) || toId(card.getAttribute('data-parent-id'));
+                if (cardKind !== 'child'
+                    || !parentId
+                    || card.getAttribute('data-parent-id') !== parentId
+                ) {
+                    throw new Error('The new child card did not match its parent.');
+                }
+                if (region.querySelector('.lk-card[data-task-id="' + taskId + '"]')) {
+                    throw new Error('The new child card was already present.');
+                }
+                var units = region.querySelectorAll('.lk-unit[data-parent-id="' + parentId + '"][data-parent-in-column="1"]');
+                if (units.length !== 1) {
+                    throw new Error('The parent card group was not found.');
+                }
+                var unit = units[0];
+                var column = unit.closest('.lk-col');
+                if (!column
+                    || column.getAttribute('data-swimlane-id') !== card.getAttribute('data-swimlane-id')
+                    || column.getAttribute('data-column-id') !== card.getAttribute('data-column-id')
+                ) {
+                    throw new Error('The parent card group is no longer in the expected column.');
+                }
+                var childSlot = null;
+                for (var childIndex = 0; childIndex < unit.children.length; childIndex++) {
+                    if (unit.children[childIndex].classList.contains('lk-child-slot')) {
+                        childSlot = unit.children[childIndex];
+                        break;
+                    }
+                }
+                if (!childSlot) {
+                    childSlot = document.createElement('div');
+                    childSlot.className = 'lk-child-slot';
+                    unit.appendChild(childSlot);
+                }
+                childSlot.appendChild(card);
+            } else if (mode === 'append-parent') {
+                var laneId = toId(payload && payload.swimlane_id) || toId(card.getAttribute('data-swimlane-id'));
+                var columnId = toId(payload && payload.column_id) || toId(card.getAttribute('data-column-id'));
+                if (cardKind !== 'parent'
+                    || card.getAttribute('data-parent-id') !== taskId
+                    || !laneId
+                    || !columnId
+                ) {
+                    throw new Error('The new parent card data was invalid.');
+                }
+                if (region.querySelector('.lk-card[data-task-id="' + taskId + '"]')) {
+                    throw new Error('The new parent card was already present.');
+                }
+                var lane = region.querySelector('.lk-lane[data-swimlane-id="' + laneId + '"]');
+                if (!lane) {
+                    throw new Error('The target big task was not found.');
+                }
+                var targetColumns = lane.querySelectorAll('.lk-col[data-column-id="' + columnId + '"]');
+                if (targetColumns.length !== 1) {
+                    throw new Error('The target column was not found.');
+                }
+                // Adding the first active card changes the lane's empty-state
+                // wording. Use the full board so those derived states stay consistent.
+                if (!lane.querySelector('.lk-card')) {
+                    throw new Error('The target big task was empty.');
+                }
+                var columnBody = targetColumns[0].querySelector('.lk-col-body');
+                if (!columnBody) {
+                    throw new Error('The target column body was not found.');
+                }
+                var emptyStates = columnBody.querySelectorAll('.lk-col-empty');
+                for (var emptyIndex = 0; emptyIndex < emptyStates.length; emptyIndex++) {
+                    if (emptyStates[emptyIndex].parentNode === columnBody) {
+                        columnBody.removeChild(emptyStates[emptyIndex]);
+                    }
+                }
+                var newUnit = document.createElement('div');
+                newUnit.className = 'lk-unit lk-unit--nested';
+                newUnit.setAttribute('data-parent-id', taskId);
+                newUnit.setAttribute('data-parent-in-column', '1');
+                newUnit.setAttribute('data-parent-inactive', '0');
+                newUnit.setAttribute('data-parent-title', card.getAttribute('data-title') || '');
+                newUnit.appendChild(card);
+                columnBody.appendChild(newUnit);
+            } else {
+                throw new Error('Unknown card refresh mode.');
+            }
+
+            hardenDraggables();
+            flashTargets(flash || {});
+        } finally {
+            endBusy();
+        }
+    }
+
+    function cardRefreshModeFor(kind) {
+        if (kind === 'parent') {
+            return 'append-parent';
+        }
+        if (kind === 'child') {
+            return 'append-child';
+        }
+        if (kind === 'card' || kind === 'progress' || kind === 'comment') {
+            return 'replace';
+        }
+        return '';
+    }
+
+    async function refreshAfterFormWrite(kind, payload, flash) {
+        var mode = cardRefreshModeFor(kind);
+        var taskId = toId(payload && payload.task_id);
+        if (mode && taskId && urls.card) {
+            try {
+                await enqueueRefresh(function () {
+                    return doRefreshCard(mode, taskId, payload || {}, flash);
+                });
+                return;
+            } catch (cardRefreshError) {
+                /* fall through to the authoritative whole-board refresh */
+            }
+        }
+        await refreshBoard(flash);
     }
 
     function scrollVerticallyIntoView(el, topLimit, bottomPadding) {
@@ -3648,6 +3856,7 @@
         canDelete = app.dataset.canDelete === '1';
         urls = {
             board: app.dataset.boardUrl || '',
+            card: app.dataset.cardUrl || '',
             move: app.dataset.moveUrl || '',
             createLane: app.dataset.createLaneUrl || '',
             updateLane: app.dataset.updateLaneUrl || '',

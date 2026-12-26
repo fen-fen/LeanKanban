@@ -193,6 +193,7 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
      data-can-write="<?= $lkCanWrite ? '1' : '0' ?>"
      data-can-delete="<?= $lkCanDelete ? '1' : '0' ?>"
      data-board-url="<?= $lkE($lkUrl('board')) ?>"
+     data-card-url="<?= $lkE($lkUrl('card')) ?>"
      data-move-url="<?= $lkE($lkUrl('move_card')) ?>"
      data-create-lane-url="<?= $lkE($lkUrl('create_lane')) ?>"
      data-update-lane-url="<?= $lkE($lkUrl('update_lane')) ?>"
