@@ -1,0 +1,374 @@
+<?= $this->projectHeader->render($project, 'LeanKanbanController', 'show', false, 'LeanKanban') ?>
+<?php
+/**
+ * LeanKanban — full page (project header + board region + dialogs).
+ *
+ * Expected view variables (see docs/architecture.md §7):
+ *   $project, $title, $board, $columns, $colors, $default_color,
+ *   $can_write, $csrf_token, $urls.
+ */
+$lkCanWrite = !empty($can_write);
+$lkCanDelete = !empty($can_delete);
+$lkProjectId = (int) ($project['id'] ?? 0);
+$lkBoard = is_array($board ?? null) ? $board : ['lanes' => [], 'columns' => [], 'summary' => []];
+$lkColumns = is_array($columns ?? null) && $columns !== []
+    ? $columns
+    : (is_array($lkBoard['columns'] ?? null) ? $lkBoard['columns'] : []);
+$lkColors = is_array($colors ?? null) ? $colors : [];
+$lkDefaultColor = (string) ($default_color ?? '');
+$lkCsrf = (string) ($csrf_token ?? '');
+$lkUrls = is_array($urls ?? null) ? $urls : [];
+
+// Accept URLs built with url->to() (raw "&") or url->href() ("&amp;") and
+// always emit a single, attribute-safe value.
+$lkUrl = static function (string $key) use ($lkUrls): string {
+    $value = (string) ($lkUrls[$key] ?? '');
+    return html_entity_decode($value, ENT_QUOTES | ENT_HTML5, 'UTF-8');
+};
+$lkE = function ($value): string {
+    return $this->text->e((string) $value);
+};
+$lkA = static function (string $message, ...$args) use ($lkE): string {
+    return $lkE(e($message, ...$args));
+};
+$lkI18nJson = $this->helper->getHelper('LeanKanbanHelper')->getClientMessagesJson();
+$lkDefaultColorLabel = '';
+if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
+    $lkDefaultColorLabel = (string) $lkColors[$lkDefaultColor];
+}
+?>
+<div id="lk-app"
+     class="lk-app"
+     data-project-id="<?= $lkProjectId ?>"
+     data-can-write="<?= $lkCanWrite ? '1' : '0' ?>"
+     data-can-delete="<?= $lkCanDelete ? '1' : '0' ?>"
+     data-board-url="<?= $lkE($lkUrl('board')) ?>"
+     data-move-url="<?= $lkE($lkUrl('move_card')) ?>"
+     data-create-lane-url="<?= $lkE($lkUrl('create_lane')) ?>"
+     data-update-lane-url="<?= $lkE($lkUrl('update_lane')) ?>"
+     data-delete-lane-url="<?= $lkE($lkUrl('delete_lane')) ?>"
+     data-create-parent-url="<?= $lkE($lkUrl('create_parent')) ?>"
+     data-create-child-url="<?= $lkE($lkUrl('create_child')) ?>"
+     data-unlink-child-url="<?= $lkE($lkUrl('unlink_child')) ?>"
+     data-archive-url="<?= $lkE($lkUrl('archive')) ?>"
+     data-update-progress-url="<?= $lkE($lkUrl('update_progress')) ?>"
+     data-add-comment-url="<?= $lkE($lkUrl('add_comment')) ?>"
+     data-archive-lane-url="<?= $lkE($lkUrl('archive_lane')) ?>"
+     data-lk-i18n="<?= $lkE($lkI18nJson) ?>">
+
+    <div id="lk-board-region" class="lk-board-region" aria-busy="false">
+        <?= $this->render('LeanKanban:board/_board', [
+            'project' => $project,
+            'board' => $lkBoard,
+            'columns' => $lkColumns,
+            'colors' => $lkColors,
+            'default_color' => $lkDefaultColor,
+            'can_write' => $lkCanWrite,
+            'can_delete' => $lkCanDelete,
+            'csrf_token' => $lkCsrf,
+            'urls' => $lkUrls,
+        ]) ?>
+    </div>
+
+    <noscript>
+        <div class="lk-noscript" role="note">
+            <i class="fa fa-exclamation-triangle" aria-hidden="true"></i>
+            <?= t('JavaScript is disabled in this browser. You can view the board, but dragging cards, refreshing parts of the page, and editing forms require JavaScript.') ?>
+        </div>
+    </noscript>
+
+    <?php /* ── 新建 / 编辑大任务 ─────────────────────────────────────────── */ ?>
+    <dialog id="lk-lane-dialog" class="lk-dialog" aria-labelledby="lk-lane-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-sitemap" aria-hidden="true"></i> <?= t('Big task') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-lane-dialog-title"><?= t('New big task') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-lane-form" class="lk-form" data-form-kind="lane" method="post" action="<?= $lkE($lkUrl('create_lane')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="swimlane_id" value="">
+                <p class="lk-dialog-lead"><?= t('A big task is a horizontal swimlane that groups parent and child cards for the same goal.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-lane-name"><?= t('Big task name') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                    <input class="lk-input" id="lk-lane-name" name="name" type="text" required maxlength="120" placeholder="<?= $lkA('e.g. Payment refactoring') ?>" autocomplete="off" autofocus aria-describedby="lk-lane-name-help">
+                    <p class="lk-help" id="lk-lane-name-help"><?= t('1–120 characters; names must be unique within the project.') ?></p>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-lane-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-lane-description" name="description" rows="3" maxlength="2000" placeholder="<?= $lkA('Describe the goal or scope of this big task') ?>"></textarea>
+                </div>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-lane-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Create big task') ?>" title="<?= $lkA('Create big task') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-lane-submit-label"><?= t('Create big task') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 新建父卡片 ────────────────────────────────────────────────── */ ?>
+    <dialog id="lk-parent-dialog" class="lk-dialog" aria-labelledby="lk-parent-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-object-group" aria-hidden="true"></i> <?= t('Parent card') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-parent-dialog-title"><?= t('New parent card') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-parent-form" class="lk-form" data-form-kind="parent" method="post" action="<?= $lkE($lkUrl('create_parent')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="swimlane_id" value="">
+                <p class="lk-dialog-lead"><?= t('A parent card spans the full column width. After creating it, you can add child cards beneath it or drag it to another column.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-context-card">
+                    <span class="lk-context-icon" aria-hidden="true"><i class="fa fa-sitemap"></i></span>
+                    <div class="lk-context-body">
+                        <p class="lk-context-label"><?= t('Big task') ?></p>
+                        <p class="lk-context-value" id="lk-parent-lane-name">—</p>
+                    </div>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-parent-title"><?= t('Parent card title') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                    <input class="lk-input" id="lk-parent-title" name="title" type="text" required maxlength="255" placeholder="<?= $lkA('e.g. Payment process redesign') ?>" autocomplete="off" autofocus>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-parent-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-parent-description" name="description" rows="3" maxlength="5000" placeholder="<?= $lkA('Add acceptance criteria or context') ?>"></textarea>
+                </div>
+                <div class="lk-field-row">
+                    <div class="lk-field">
+                        <label class="lk-label" for="lk-parent-column"><?= t('Stage column') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                        <select class="lk-input lk-select" id="lk-parent-column" name="column_id" required>
+                            <?php foreach ($lkColumns as $lkCol): ?>
+                                <option value="<?= (int) ($lkCol['id'] ?? 0) ?>"><?= $lkE($lkCol['title'] ?? '') ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                    <div class="lk-field">
+                        <label class="lk-label" for="lk-parent-color"><?= t('Color') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                        <select class="lk-input lk-select" id="lk-parent-color" name="color_id">
+                            <option value=""><?= t('Project default color') ?><?= $lkDefaultColorLabel !== '' ? $lkA(' (%s)', $lkDefaultColorLabel) : '' ?></option>
+                            <?php foreach ($lkColors as $lkColorKey => $lkColorName): ?>
+                                <option value="<?= $lkE($lkColorKey) ?>"><?= $lkE($lkColorName) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                    </div>
+                </div>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-parent-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Create parent card') ?>" title="<?= $lkA('Create parent card') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-parent-submit-label"><?= t('Create parent card') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 新建子卡片 ────────────────────────────────────────────────── */ ?>
+    <dialog id="lk-child-dialog" class="lk-dialog" aria-labelledby="lk-child-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-link" aria-hidden="true"></i> <?= t('Child card') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-child-dialog-title"><?= t('Add child card') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-child-form" class="lk-form" data-form-kind="child" method="post" action="<?= $lkE($lkUrl('create_child')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="parent_task_id" value="">
+                <p class="lk-dialog-lead"><?= t('The new child card is nested below its parent in the same column; it can then be dragged to any other column independently.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-context-card">
+                    <span class="lk-context-icon" aria-hidden="true"><i class="fa fa-link"></i></span>
+                    <div class="lk-context-body">
+                        <p class="lk-context-label"><?= t('Parent card') ?></p>
+                        <p class="lk-context-value" id="lk-child-parent-title">—</p>
+                    </div>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-child-title"><?= t('Child card title') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                    <input class="lk-input" id="lk-child-title" name="title" type="text" required maxlength="255" placeholder="<?= $lkA('e.g. Review refund rules') ?>" autocomplete="off" autofocus>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-child-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-child-description" name="description" rows="3" maxlength="5000" placeholder="<?= $lkA('Add implementation details or expected output for this step') ?>"></textarea>
+                </div>
+                <div class="lk-field lk-field--half">
+                    <label class="lk-label" for="lk-child-color"><?= t('Color') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <select class="lk-input lk-select" id="lk-child-color" name="color_id">
+                        <option value=""><?= t('Project default color') ?><?= $lkDefaultColorLabel !== '' ? $lkA(' (%s)', $lkDefaultColorLabel) : '' ?></option>
+                        <?php foreach ($lkColors as $lkColorKey => $lkColorName): ?>
+                            <option value="<?= $lkE($lkColorKey) ?>"><?= $lkE($lkColorName) ?></option>
+                        <?php endforeach; ?>
+                    </select>
+                </div>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-child-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Add child card') ?>" title="<?= $lkA('Add child card') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-child-submit-label"><?= t('Add child card') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 修改卡片进度 ──────────────────────────────────────────────── */ ?>
+    <dialog id="lk-progress-dialog" class="lk-dialog" aria-labelledby="lk-progress-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-tachometer" aria-hidden="true"></i> <?= t('Card progress') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-progress-dialog-title"><?= t('Edit progress') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-progress-form" class="lk-form" data-form-kind="progress" method="post" action="<?= $lkE($lkUrl('update_progress')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="task_id" value="">
+                <p class="lk-dialog-lead"><?= t('Drag the slider or enter an integer from 0 to 100. By default, progress follows the column; once saved manually, it becomes a custom value for this card.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-context-card">
+                    <span class="lk-context-icon" aria-hidden="true"><i class="fa fa-tachometer"></i></span>
+                    <div class="lk-context-body">
+                        <p class="lk-context-label"><?= t('Card') ?></p>
+                        <p class="lk-context-value" id="lk-progress-task-title">—</p>
+                    </div>
+                </div>
+                <div class="lk-progress-editor">
+                    <div class="lk-progress-readout">
+                        <span class="lk-progress-readout-value" id="lk-progress-preview-value" aria-hidden="true">0%</span>
+                        <span class="lk-progress-readout-label"><?= t('Current value') ?></span>
+                    </div>
+                    <div class="lk-progress-preview-track" aria-hidden="true">
+                        <span class="lk-progress-preview-fill" id="lk-progress-preview-fill" style="width: 0%"></span>
+                    </div>
+                    <input class="lk-progress-range" type="range" id="lk-progress-range" min="0" max="100" step="1" value="0" aria-label="<?= $lkA('Drag to set progress (0–100)') ?>" title="<?= $lkA('Drag to set progress') ?>">
+                    <div class="lk-field lk-progress-number-field">
+                        <label class="lk-label" for="lk-progress-number"><?= t('Progress value') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                        <div class="lk-progress-number-wrap">
+                            <input class="lk-input" id="lk-progress-number" name="progress" type="number" min="0" max="100" step="1" required inputmode="numeric" value="0" autocomplete="off" autofocus aria-describedby="lk-progress-number-help">
+                            <span class="lk-progress-number-unit" aria-hidden="true">%</span>
+                        </div>
+                        <p class="lk-help" id="lk-progress-number-help"><?= t('0 means not started and 100 means completed; or choose a quick preset below.') ?></p>
+                    </div>
+                    <div class="lk-progress-presets" role="group" aria-label="<?= $lkA('Quick progress presets') ?>">
+                        <?php foreach ([0, 25, 50, 75, 100] as $lkPreset): ?>
+                            <button type="button" class="lk-chip-btn" data-progress-preset="<?= $lkPreset ?>" aria-label="<?= $lkA('Set to %d%%', $lkPreset) ?>" title="<?= $lkA('Set to %d%%', $lkPreset) ?>"><?= $lkPreset ?>%</button>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-progress-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Save progress') ?>" title="<?= $lkA('Save progress') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-progress-submit-label"><?= t('Save progress') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 添加评论 ──────────────────────────────────────────────────── */ ?>
+    <dialog id="lk-comment-dialog" class="lk-dialog" aria-labelledby="lk-comment-dialog-title">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-comment-o" aria-hidden="true"></i> <?= t('Card comment') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-comment-dialog-title"><?= t('Add comment') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-comment-form" class="lk-form" data-form-kind="comment" method="post" action="<?= $lkE($lkUrl('add_comment')) ?>" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <input type="hidden" name="task_id" value="">
+                <p class="lk-dialog-lead"><?= t('Comments are added to the task native comment section and also appear on the task details page.') ?></p>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-context-card">
+                    <span class="lk-context-icon" aria-hidden="true"><i class="fa fa-comment-o"></i></span>
+                    <div class="lk-context-body">
+                        <p class="lk-context-label"><?= t('Comment on card') ?></p>
+                        <p class="lk-context-value" id="lk-comment-task-title">—</p>
+                    </div>
+                    <span class="lk-context-side"><?= t('Existing') ?> <strong id="lk-comment-count">0</strong> <?= t('comments') ?></span>
+                </div>
+                <div class="lk-field">
+                    <label class="lk-label" for="lk-comment-text"><?= t('Comment content') ?> <span class="lk-required" aria-hidden="true">*</span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-comment-text" name="comment" rows="4" maxlength="2000" required placeholder="<?= $lkA('Share progress, risks, or where you need help…') ?>" autofocus aria-describedby="lk-comment-help"></textarea>
+                    <p class="lk-help" id="lk-comment-help"><?= t('1–2000 characters; comments show the author and time.') ?></p>
+                </div>
+                <p class="lk-comment-help-row">
+                    <span><?= t('You can add more comments on the task details page after posting.') ?></span>
+                    <a class="lk-comment-detail-link" id="lk-comment-detail-link" href="#" target="_blank" rel="noopener" title="<?= $lkA('View task details in a new tab') ?>" aria-label="<?= $lkA('View task details in a new tab') ?>"><?= t('View task details') ?> <i class="fa fa-external-link" aria-hidden="true"></i></a>
+                </p>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-comment-submit" class="lk-btn lk-btn--primary" aria-label="<?= $lkA('Post comment') ?>" title="<?= $lkA('Post comment') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-comment-submit-label"><?= t('Post comment') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <?php /* ── 通用确认（删除空泳道 / 解除父子关系 / 完成归档） ─────────────── */ ?>
+    <dialog id="lk-confirm-dialog" class="lk-dialog lk-dialog--confirm" aria-labelledby="lk-confirm-title" aria-describedby="lk-confirm-message">
+        <div class="lk-dialog-card">
+            <header class="lk-dialog-head">
+                <div class="lk-dialog-heading">
+                    <p class="lk-dialog-kicker"><i class="fa fa-exclamation-triangle" aria-hidden="true"></i> <?= t('Please confirm') ?></p>
+                    <h2 class="lk-dialog-title" id="lk-confirm-title"><?= t('Confirm action') ?></h2>
+                </div>
+                <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
+                    <i class="fa fa-times" aria-hidden="true"></i>
+                </button>
+            </header>
+            <form id="lk-confirm-form" class="lk-form" data-form-kind="confirm" method="post" action="" novalidate autocomplete="off">
+                <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
+                <span id="lk-confirm-fields" hidden></span>
+                <div class="lk-form-error" role="alert" hidden>
+                    <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
+                </div>
+                <div class="lk-confirm-body">
+                    <span class="lk-confirm-icon" id="lk-confirm-icon" aria-hidden="true"><i class="fa fa-trash-o"></i></span>
+                    <p class="lk-confirm-message" id="lk-confirm-message"></p>
+                </div>
+                <p class="lk-confirm-note" id="lk-confirm-note" hidden></p>
+                <footer class="lk-dialog-foot">
+                    <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" autofocus aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>
+                    <button type="submit" id="lk-confirm-submit" class="lk-btn lk-btn--danger" aria-label="<?= $lkA('Confirm') ?>" title="<?= $lkA('Confirm') ?>">
+                        <i class="fa fa-check" aria-hidden="true"></i><span class="lk-btn-label" id="lk-confirm-submit-label"><?= t('Confirm') ?></span>
+                    </button>
+                </footer>
+            </form>
+        </div>
+    </dialog>
+
+    <div id="lk-toasts" class="lk-toasts" role="region" aria-label="<?= $lkA('Operation notifications') ?>" aria-live="polite" aria-atomic="false"></div>
+    <div id="lk-live" class="lk-sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+</div>

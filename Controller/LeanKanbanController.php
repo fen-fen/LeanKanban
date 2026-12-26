@@ -1,0 +1,1257 @@
+<?php
+
+namespace Kanboard\Plugin\LeanKanban\Controller;
+
+use Kanboard\Controller\BaseController;
+use Kanboard\Core\Controller\AccessForbiddenException;
+use Kanboard\Core\Security\Role;
+use Kanboard\Model\SwimlaneModel;
+use Kanboard\Model\TaskModel;
+
+/**
+ * LeanKanban controller.
+ *
+ * Read actions: show (full page), board (HTML partial) and archive (full page).
+ * Write actions (POST + AJAX + reusable CSRF token): createLane, updateLane,
+ * deleteLane, createParent, createChild, moveCard, unlinkChild, updateProgress,
+ * addComment, archiveLane. restoreLane is a regular form POST (+ reusable CSRF)
+ * with flash + redirect.
+ *
+ * Every URL generated for this controller carries project_id and plugin in the
+ * query string: ProjectAuthorizationMiddleware only reads project_id from GET.
+ */
+class LeanKanbanController extends BaseController
+{
+    /**
+     * Plugin name used in route parameters and template references.
+     *
+     * @var string
+     */
+    const PLUGIN = 'LeanKanban';
+
+    /**
+     * Full LeanKanban page.
+     */
+    public function show(): void
+    {
+        $project = $this->getProject();
+        $board = $this->leanKanbanModel->getBoardData((int) $project['id']);
+
+        $this->response->html($this->helper->layout->app(
+            'LeanKanban:board/show',
+            $this->buildViewVariables($project, $board)
+        ));
+    }
+
+    /**
+     * Board HTML partial (no layout) used by the JS to refresh #lk-board-region.
+     */
+    public function board(): void
+    {
+        $project = $this->getProject();
+        $board = $this->leanKanbanModel->getBoardData((int) $project['id']);
+
+        $this->response->html(
+            $this->template->render('LeanKanban:board/_board', $this->buildViewVariables($project, $board))
+        );
+    }
+
+    /**
+     * Archive page: every archived (inactive) lane with its cards, plus the
+     * restore form. Read-only users can access it as well.
+     */
+    public function archive(): void
+    {
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $this->response->html($this->helper->layout->app('LeanKanban:board/archive', [
+            'project' => $project,
+            'title' => $project['name'].' · '.t('Big task archive'),
+            'archive' => $this->leanKanbanModel->getArchiveData($projectId),
+            'can_write' => $this->canWrite($projectId),
+            'can_delete' => $this->canDeleteLanes(),
+            'csrf_token' => $this->token->getReusableCSRFToken(),
+            'urls' => $this->buildUrls($projectId),
+        ]));
+    }
+
+    /**
+     * Create a swimlane ("大任务").
+     */
+    public function createLane(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $name = $this->trimText($this->getString('name'));
+        $description = $this->getString('description');
+
+        $errors = $this->validateLaneInput($name, $description);
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        try {
+            $existing = $this->swimlaneModel->getByName($projectId, $name);
+        } catch (\Throwable $e) {
+            $this->logFailure('createLane', $e);
+            $this->fail(t('Failed to create big task. Please try again later.'), 500);
+            return;
+        }
+
+        if (! empty($existing)) {
+            $this->fail(t('A big task with this name already exists. Choose another name.'), 409);
+            return;
+        }
+
+        try {
+            $laneId = (int) $this->swimlaneModel->create($projectId, $name, $description);
+        } catch (\Throwable $e) {
+            $this->logFailure('createLane', $e);
+            $this->fail(t('Failed to create big task. Please try again later.'), 500);
+            return;
+        }
+
+        if ($laneId <= 0) {
+            // A concurrent request may have inserted the same name.
+            try {
+                if (! empty($this->swimlaneModel->getByName($projectId, $name))) {
+                    $this->fail(t('A big task with this name already exists. Choose another name.'), 409);
+                    return;
+                }
+            } catch (\Throwable $e) {
+                $this->logFailure('createLane', $e);
+            }
+
+            $this->fail(t('Failed to create big task. Please try again later.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'lane_id' => $laneId,
+            'message' => e('Created big task "%s"', $name),
+        ]);
+    }
+
+    /**
+     * Update a swimlane ("大任务").
+     */
+    public function updateLane(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $name = $this->trimText($this->getString('name'));
+        $description = $this->getString('description');
+
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            $this->fail(t('Big task not found in the current project.'), 404);
+            return;
+        }
+
+        $errors = $this->validateLaneInput($name, $description);
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        try {
+            $existing = $this->swimlaneModel->getByName($projectId, $name);
+        } catch (\Throwable $e) {
+            $this->logFailure('updateLane', $e);
+            $this->fail(t('Failed to update big task. Please try again later.'), 500);
+            return;
+        }
+
+        if (! empty($existing) && (int) $existing['id'] !== $swimlaneId) {
+            $this->fail(t('A big task with this name already exists. Choose another name.'), 409);
+            return;
+        }
+
+        try {
+            $updated = $this->swimlaneModel->update($swimlaneId, [
+                'name' => $name,
+                'description' => $description,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logFailure('updateLane', $e);
+            $this->fail(t('Failed to update big task. Please try again later.'), 500);
+            return;
+        }
+
+        if (! $updated) {
+            $this->fail(t('Failed to update big task. Please try again later.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'lane_id' => $swimlaneId,
+            'message' => t('Big task updated'),
+        ]);
+    }
+
+    /**
+     * Delete a big task ("大任务") and all of its cards.
+     *
+     * Administrator-only: project managers/members/viewers have no delete
+     * permission (UI controls are not rendered for them, and this endpoint
+     * returns 403 even for direct requests). Active and archived lanes are
+     * both supported; every task in the lane — active or closed, parent or
+     * child — is removed together with the lane and its archive metadata.
+     * Deleting the last active lane is allowed; the board shows its normal
+     * empty state afterwards.
+     */
+    public function deleteLane(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        if (! $this->canDeleteLanes()) {
+            $this->fail(t('Only administrators can delete big tasks.'), 403);
+            return;
+        }
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            $this->fail(t('Big task not found in the current project.'), 404);
+            return;
+        }
+
+        try {
+            $deleted = $this->leanKanbanModel->deleteLaneCascade($projectId, $swimlaneId);
+        } catch (\Throwable $e) {
+            $this->logFailure('deleteLane', $e);
+            $deleted = ['ok' => false, 'deleted_cards' => 0, 'closed_cards' => 0];
+        }
+
+        if (empty($deleted['ok'])) {
+            $this->fail(t('Failed to delete big task. Please try again later.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'lane_id' => $swimlaneId,
+            'lane_name' => (string) $swimlane['name'],
+            'deleted_cards' => (int) ($deleted['deleted_cards'] ?? 0),
+            'closed_cards' => (int) ($deleted['closed_cards'] ?? 0),
+            'message' => t('Big task deleted'),
+        ]);
+    }
+
+    /**
+     * Create a top-level parent card ("父卡片") in a lane/column.
+     */
+    public function createParent(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $columnId = $this->getInt('column_id');
+        $title = $this->trimText($this->getString('title'));
+        $description = $this->getString('description');
+        $colorId = $this->resolveColorId();
+
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            $this->fail(t('The selected big task does not exist or does not belong to the current project.'), 400);
+            return;
+        }
+
+        $column = $columnId > 0 ? $this->columnModel->getById($columnId) : null;
+        if (empty($column) || (int) $column['project_id'] !== $projectId) {
+            $this->fail(t('The selected stage column does not exist or does not belong to the current project.'), 400);
+            return;
+        }
+
+        $errors = $this->validateCardInput('parent', $title, $description);
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        try {
+            $allowed = $this->helper->projectRole->canCreateTaskInColumn($projectId, $columnId);
+        } catch (\Throwable $e) {
+            $this->logFailure('createParent', $e);
+            $allowed = false;
+        }
+
+        if (! $allowed) {
+            $this->fail(t('You do not have permission to create cards in this column.'), 403);
+            return;
+        }
+
+        try {
+            $taskId = (int) $this->taskCreationModel->create([
+                'project_id' => $projectId,
+                'swimlane_id' => $swimlaneId,
+                'column_id' => $columnId,
+                'title' => $title,
+                'description' => $description,
+                'color_id' => $colorId,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logFailure('createParent', $e);
+            $this->fail(t('Failed to create parent card. Please try again later.'), 500);
+            return;
+        }
+
+        if ($taskId <= 0) {
+            $this->fail(t('Failed to create parent card. Please try again later.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'message' => t('Parent card created'),
+        ]);
+    }
+
+    /**
+     * Create a child card ("子卡片") linked to an active top-level parent card.
+     *
+     * The child inherits the parent's current swimlane/column. If the link row
+     * cannot be inserted, the freshly created task is removed again.
+     */
+    public function createChild(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $parentTaskId = $this->getInt('parent_task_id');
+        $title = $this->trimText($this->getString('title'));
+        $description = $this->getString('description');
+        $colorId = $this->resolveColorId();
+
+        $parent = $parentTaskId > 0 ? $this->taskFinderModel->getById($parentTaskId) : null;
+        if (empty($parent) || (int) $parent['project_id'] !== $projectId) {
+            $this->fail(t('Parent card not found or was deleted. Refresh and try again.'), 404);
+            return;
+        }
+
+        if (! $this->isActiveValue($parent['is_active'] ?? false)) {
+            $this->fail(t('The parent card is archived; child cards cannot be added.'), 409);
+            return;
+        }
+
+        try {
+            $parentIsChild = $this->leanKanbanModel->isChild($parentTaskId);
+        } catch (\Throwable $e) {
+            $this->logFailure('createChild', $e);
+            $this->fail(t('Failed to create child card. Please try again later.'), 500);
+            return;
+        }
+
+        if ($parentIsChild) {
+            $this->fail(t('Child cards can only be added to parent cards.'), 409);
+            return;
+        }
+
+        $errors = $this->validateCardInput('child', $title, $description);
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        // The child inherits the parent's current lane and column.
+        $columnId = (int) $parent['column_id'];
+        $swimlaneId = (int) $parent['swimlane_id'];
+
+        $column = $columnId > 0 ? $this->columnModel->getById($columnId) : null;
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($column)
+            || (int) $column['project_id'] !== $projectId
+            || empty($swimlane)
+            || (int) $swimlane['project_id'] !== $projectId
+        ) {
+            $this->fail(t('The parent card lane or stage column is invalid; the child card cannot be created.'), 400);
+            return;
+        }
+
+        try {
+            $allowed = $this->helper->projectRole->canCreateTaskInColumn($projectId, $columnId);
+        } catch (\Throwable $e) {
+            $this->logFailure('createChild', $e);
+            $allowed = false;
+        }
+
+        if (! $allowed) {
+            $this->fail(t('You do not have permission to create cards in this column.'), 403);
+            return;
+        }
+
+        try {
+            $childId = (int) $this->taskCreationModel->create([
+                'project_id' => $projectId,
+                'swimlane_id' => $swimlaneId,
+                'column_id' => $columnId,
+                'title' => $title,
+                'description' => $description,
+                'color_id' => $colorId,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logFailure('createChild', $e);
+            $this->fail(t('Failed to create child card. Please try again later.'), 500);
+            return;
+        }
+
+        if ($childId <= 0) {
+            $this->fail(t('Failed to create child card. Please try again later.'), 500);
+            return;
+        }
+
+        // Link insertion failure must roll back the child task (no orphan task).
+        $linkId = $this->leanKanbanModel->createLink($projectId, $parentTaskId, $childId);
+        if ($linkId === false) {
+            $this->rollbackChildTask($childId);
+            $this->fail(t('Failed to link the child card. Creation was rolled back; please try again.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $childId,
+            'parent_task_id' => $parentTaskId,
+            'message' => t('Child card created'),
+        ]);
+    }
+
+    /**
+     * Move a single card horizontally (same swimlane only).
+     *
+     * Uses TaskPositionModel::moveBottom for exactly this one task: children
+     * and parents are never moved or linked/unlinked by this action.
+     */
+    public function moveCard(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $targetColumnId = $this->getInt('column_id');
+
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('Card not found in the current project.'), 404);
+            return;
+        }
+
+        if (! $this->isActiveValue($task['is_active'] ?? false)) {
+            $this->fail(t('Closed or archived cards cannot be moved.'), 409);
+            return;
+        }
+
+        $targetColumn = $targetColumnId > 0 ? $this->columnModel->getById($targetColumnId) : null;
+        if (empty($targetColumn) || (int) $targetColumn['project_id'] !== $projectId) {
+            $this->fail(t('The target stage column does not exist or does not belong to the current project.'), 400);
+            return;
+        }
+
+        $taskSwimlaneId = (int) $task['swimlane_id'];
+        $requestedSwimlaneId = $this->getOptionalInt('swimlane_id');
+        if ($requestedSwimlaneId !== null && $requestedSwimlaneId !== $taskSwimlaneId) {
+            $this->fail(t('Cards can only be moved left or right within the same swimlane; moving across lanes is not allowed.'), 400);
+            return;
+        }
+
+        $fromColumnId = (int) $task['column_id'];
+        if ($fromColumnId === $targetColumnId) {
+            $this->respondJson([
+                'ok' => true,
+                'changed' => false,
+                'task_id' => $taskId,
+                'from_column_id' => $fromColumnId,
+                'to_column_id' => $targetColumnId,
+                'message' => t('The card is already in this column.'),
+            ]);
+            return;
+        }
+
+        try {
+            $canMove = $this->helper->projectRole->canMoveTask(
+                $projectId,
+                $fromColumnId,
+                $targetColumnId,
+                $task['owner_id']
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('moveCard', $e);
+            $canMove = false;
+        }
+
+        if (! $canMove) {
+            $this->fail(t('You do not have permission to move this card.'), 403);
+            return;
+        }
+
+        $fromColumnTitle = '';
+        try {
+            $fromColumn = $this->columnModel->getById($fromColumnId);
+            if (! empty($fromColumn)) {
+                $fromColumnTitle = (string) $fromColumn['title'];
+            }
+        } catch (\Throwable $e) {
+            $this->logFailure('moveCard', $e);
+        }
+
+        $toColumnTitle = (string) $targetColumn['title'];
+
+        try {
+            $moved = $this->taskPositionModel->moveBottom(
+                $projectId,
+                $taskId,
+                $taskSwimlaneId,
+                $targetColumnId
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('moveCard', $e);
+            $this->fail(t('Failed to move the card. Refresh the board and try again.'), 500);
+            return;
+        }
+
+        if (! $moved) {
+            $this->fail(t('Failed to move the card. Refresh the board and try again.'), 500);
+            return;
+        }
+
+        // Entering the last column => progress 100; leaving it removes an
+        // explicit 100 override again. Never let a progress write fail the move.
+        try {
+            $this->leanKanbanModel->syncProgressAfterMove(
+                $projectId,
+                $taskId,
+                $fromColumnId,
+                $targetColumnId,
+                (int) $this->userSession->getId()
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('moveCard', $e);
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'changed' => true,
+            'task_id' => $taskId,
+            'from_column_id' => $fromColumnId,
+            'to_column_id' => $targetColumnId,
+            'from_column_title' => $fromColumnTitle,
+            'to_column_title' => $toColumnTitle,
+            'message' => e('Moved #%d to "%s"', $taskId, $toColumnTitle),
+        ]);
+    }
+
+    /**
+     * Remove the parent/child relation. The task stays where it is and becomes
+     * a top-level parent card again.
+     */
+    public function unlinkChild(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('The parent-child link no longer exists. It may have been removed; refresh and try again.'), 404);
+            return;
+        }
+
+        try {
+            $link = $this->leanKanbanModel->getLinkByChildId($taskId);
+            if (empty($link) || (int) $link['project_id'] !== $projectId) {
+                $this->fail(t('The parent-child link no longer exists. It may have been removed; refresh and try again.'), 404);
+                return;
+            }
+
+            $removed = $this->leanKanbanModel->deleteLinkByChildId($taskId);
+        } catch (\Throwable $e) {
+            $this->logFailure('unlinkChild', $e);
+            $this->fail(t('Failed to unlink the parent-child relation. Please try again later.'), 500);
+            return;
+        }
+
+        if (! $removed) {
+            $this->fail(t('The parent-child link no longer exists. It may have been removed; refresh and try again.'), 404);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'message' => t('Parent-child relation removed'),
+        ]);
+    }
+
+    /**
+     * Set the manual progress (0..100) of a parent or child card.
+     */
+    public function updateProgress(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('Card not found in the current project.'), 404);
+            return;
+        }
+
+        $progress = $this->getStrictProgress();
+        if ($progress === null) {
+            $errors = ['progress' => [t('Progress must be an integer between 0 and 100.')]];
+            $this->fail(t('Progress must be an integer between 0 and 100.'), 400, $errors);
+            return;
+        }
+
+        try {
+            $saved = $this->leanKanbanModel->setTaskProgress(
+                $projectId,
+                $taskId,
+                $progress,
+                (int) $this->userSession->getId()
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('updateProgress', $e);
+            $saved = false;
+        }
+
+        if (! $saved) {
+            $this->fail(t('Failed to update progress. Please try again later.'), 500);
+            return;
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'progress' => $progress,
+            'message' => t('Progress updated'),
+        ]);
+    }
+
+    /**
+     * Add a comment to a parent or child card (native comments table).
+     */
+    public function addComment(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $taskId = $this->getInt('task_id');
+        $task = $taskId > 0 ? $this->taskFinderModel->getById($taskId) : null;
+        if (empty($task) || (int) $task['project_id'] !== $projectId) {
+            $this->fail(t('Card not found in the current project.'), 404);
+            return;
+        }
+
+        $comment = $this->trimText($this->getString('comment'));
+        $errors = [];
+
+        if ($comment === '') {
+            $errors['comment'] = [t('Please enter a comment')];
+        } elseif ($this->stringLength($comment) > 2000) {
+            $errors['comment'] = [t('Comments cannot exceed 2000 characters.')];
+        }
+
+        if (! empty($errors)) {
+            $this->failValidation($errors);
+            return;
+        }
+
+        try {
+            $commentId = (int) $this->commentModel->create([
+                'task_id' => $taskId,
+                'user_id' => (int) $this->userSession->getId(),
+                'comment' => $comment,
+                'visibility' => Role::APP_USER,
+            ]);
+        } catch (\Throwable $e) {
+            $this->logFailure('addComment', $e);
+            $commentId = 0;
+        }
+
+        if ($commentId <= 0) {
+            $this->fail(t('Failed to post the comment. Please try again later.'), 500);
+            return;
+        }
+
+        $commentCount = 0;
+        try {
+            $commentCount = (int) $this->commentModel->count($taskId);
+        } catch (\Throwable $e) {
+            $this->logFailure('addComment', $e);
+        }
+
+        $this->respondJson([
+            'ok' => true,
+            'task_id' => $taskId,
+            'comment_id' => $commentId,
+            'comment_count' => $commentCount,
+            'message' => t('Comment posted'),
+        ]);
+    }
+
+    /**
+     * Archive a lane ("完成归档"): native disable + archive metadata.
+     * Archiving the last active lane is allowed (the board shows its empty
+     * state), but only when the big task is all completed: every active card
+     * must be in a done column (closed cards count as completed).
+     */
+    public function archiveLane(): void
+    {
+        $this->checkWriteRequest();
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            $this->fail(t('Big task not found in the current project.'), 404);
+            return;
+        }
+
+        if (! $this->isActiveValue($swimlane['is_active'] ?? false)) {
+            $this->fail(t('This big task is already archived. Refresh the board and try again.'), 409);
+            return;
+        }
+
+        try {
+            $eligibility = $this->leanKanbanModel->getLaneArchiveEligibility($projectId, $swimlaneId);
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveLane', $e);
+            $eligibility = ['eligible' => false, 'total_cards' => 0, 'pending_cards' => 0];
+        }
+
+        if (empty($eligibility['eligible'])) {
+            $pending = (int) ($eligibility['pending_cards'] ?? 0);
+            $total = (int) ($eligibility['total_cards'] ?? 0);
+
+            if ($total === 0) {
+                $this->fail(t('The empty swimlane has no tasks to archive. Delete the empty swimlane instead.'), 409);
+                return;
+            }
+
+            $message = e('There are still %d unfinished cards. Move them all to the "Done" column before archiving.', $pending);
+            $this->fail($message, 409, ['pending_cards' => [$message]]);
+            return;
+        }
+
+        try {
+            $archived = $this->leanKanbanModel->archiveLane(
+                $projectId,
+                $swimlaneId,
+                (int) $this->userSession->getId()
+            );
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveLane', $e);
+            $archived = false;
+        }
+
+        if (! $archived) {
+            $this->fail(t('Failed to archive big task. Please try again later.'), 500);
+            return;
+        }
+
+        $archiveCount = 0;
+        try {
+            $archiveCount = $this->leanKanbanModel->getArchivedLaneCount($projectId);
+        } catch (\Throwable $e) {
+            $this->logFailure('archiveLane', $e);
+        }
+
+        $laneName = (string) $swimlane['name'];
+
+        $this->respondJson([
+            'ok' => true,
+            'swimlane_id' => $swimlaneId,
+            'lane_name' => $laneName,
+            'archive_count' => $archiveCount,
+            'message' => e('Archived big task "%s"', $laneName),
+        ]);
+    }
+
+    /**
+     * Restore an archived lane from the archive page.
+     *
+     * Regular form POST (not AJAX): reusable CSRF from the POST body, flash
+     * message and 302 redirect to the board on success.
+     */
+    public function restoreLane(): void
+    {
+        $this->checkReusableCSRFParam();
+
+        if (! $this->request->isPost()) {
+            throw new AccessForbiddenException();
+        }
+
+        $project = $this->getProject();
+        $projectId = (int) $project['id'];
+
+        $archiveUrl = $this->helper->url->to('LeanKanbanController', 'archive', [
+            'project_id' => $projectId,
+            'plugin' => self::PLUGIN,
+        ]);
+
+        $swimlaneId = $this->getInt('swimlane_id');
+        $swimlane = $swimlaneId > 0 ? $this->swimlaneModel->getById($swimlaneId) : null;
+        if (empty($swimlane) || (int) $swimlane['project_id'] !== $projectId) {
+            // Ordinary form action: render a 404 error page for a missing or
+            // foreign lane (CSRF failures still go through AccessForbidden).
+            $this->response->html($this->helper->layout->app('app/notfound', [
+                'title' => t('Page not found'),
+                'no_layout' => false,
+            ]), 404);
+            return;
+        }
+
+        try {
+            $restored = $this->leanKanbanModel->restoreLane($projectId, $swimlaneId);
+        } catch (\Throwable $e) {
+            $this->logFailure('restoreLane', $e);
+            $restored = false;
+        }
+
+        if (! $restored) {
+            $this->flash->failure(t('Failed to restore big task. Please try again later.'));
+            $this->response->redirect($archiveUrl);
+            return;
+        }
+
+        $showUrl = $this->helper->url->to('LeanKanbanController', 'show', [
+            'project_id' => $projectId,
+            'plugin' => self::PLUGIN,
+        ]);
+
+        $this->flash->success(e('Restored big task "%s"', (string) $swimlane['name']));
+        $this->response->redirect($showUrl);
+    }
+
+    /**
+     * Reject anything that is not an authenticated POST + AJAX + reusable CSRF
+     * request. checkReusableCSRFParam() reads the POST body (not the query).
+     *
+     * @throws AccessForbiddenException
+     */
+    private function checkWriteRequest(): void
+    {
+        $this->checkReusableCSRFParam();
+
+        if (! $this->request->isPost() || ! $this->request->isAjax()) {
+            throw new AccessForbiddenException();
+        }
+    }
+
+    /**
+     * Shared view variables for show() and board().
+     *
+     * @param  array $project
+     * @param  array $board
+     * @return array
+     */
+    private function buildViewVariables(array $project, array $board): array
+    {
+        $projectId = (int) $project['id'];
+
+        return [
+            'project' => $project,
+            'title' => $project['name'].' · '.t('Lean Kanban'),
+            'board' => $board,
+            'columns' => $board['columns'],
+            'colors' => $this->colorModel->getList(),
+            'default_color' => $this->colorModel->getDefaultColor(),
+            'can_write' => $this->canWrite($projectId),
+            'can_delete' => $this->canDeleteLanes(),
+            'csrf_token' => $this->token->getReusableCSRFToken(),
+            'urls' => $this->buildUrls($projectId),
+        ];
+    }
+
+    /**
+     * Whether the current user may perform write actions in this project.
+     *
+     * @param  int $projectId
+     * @return bool
+     */
+    private function canWrite(int $projectId): bool
+    {
+        return (bool) $this->helper->user->hasProjectAccess(
+            'LeanKanbanController',
+            'moveCard',
+            $projectId
+        );
+    }
+
+    /**
+     * Whether the current user may delete a big task and all of its cards.
+     *
+     * Deliberately administrator-only (Kanboard application admin role, i.e.
+     * `admin` in this installation). Project managers, project members and
+     * viewers cannot delete big tasks, including empty ones.
+     *
+     * @return bool
+     */
+    private function canDeleteLanes(): bool
+    {
+        return (bool) $this->userSession->isAdmin();
+    }
+
+    /**
+     * All LeanKanban URLs. Every one carries project_id (needed by
+     * ProjectAuthorizationMiddleware, which reads GET only) and plugin.
+     *
+     * @param  int $projectId
+     * @return array
+     */
+    private function buildUrls(int $projectId): array
+    {
+        $params = ['project_id' => $projectId, 'plugin' => self::PLUGIN];
+
+        $url = function (string $action) use ($params): string {
+            return $this->helper->url->to('LeanKanbanController', $action, $params);
+        };
+
+        return [
+            'show' => $url('show'),
+            'board' => $url('board'),
+            'archive' => $url('archive'),
+            'create_lane' => $url('createLane'),
+            'update_lane' => $url('updateLane'),
+            'delete_lane' => $url('deleteLane'),
+            'create_parent' => $url('createParent'),
+            'create_child' => $url('createChild'),
+            'move_card' => $url('moveCard'),
+            'unlink_child' => $url('unlinkChild'),
+            'update_progress' => $url('updateProgress'),
+            'add_comment' => $url('addComment'),
+            'archive_lane' => $url('archiveLane'),
+            'restore_lane' => $url('restoreLane'),
+        ];
+    }
+
+    /**
+     * Validate lane name/description.
+     *
+     * @param  string $name
+     * @param  string $description
+     * @return array Field errors
+     */
+    private function validateLaneInput(string $name, string $description): array
+    {
+        $errors = [];
+
+        if ($name === '') {
+            $errors['name'] = [t('Please enter a big task name')];
+        } elseif ($this->stringLength($name) > 120) {
+            $errors['name'] = [t('Big task name cannot exceed 120 characters')];
+        }
+
+        if ($this->stringLength($description) > 2000) {
+            $errors['description'] = [t('Description cannot exceed 2000 characters')];
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Validate card title/description (shared by parent and child cards).
+     *
+     * @param  string $title
+     * @param  string $description
+     * @return array Field errors
+     */
+    private function validateCardInput(string $kind, string $title, string $description): array
+    {
+        $errors = [];
+
+        if ($title === '') {
+            $errors['title'] = [$kind === 'child'
+                ? t('Please enter a child card title')
+                : t('Please enter a parent card title')];
+        } elseif ($this->stringLength($title) > 255) {
+            $errors['title'] = [$kind === 'child'
+                ? t('Child card title cannot exceed 255 characters')
+                : t('Parent card title cannot exceed 255 characters')];
+        }
+
+        if ($this->stringLength($description) > 5000) {
+            $errors['description'] = [t('Description cannot exceed 5000 characters')];
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Return a valid Kanboard color key, falling back to the default color.
+     *
+     * @return string
+     */
+    private function resolveColorId(): string
+    {
+        $colorId = $this->trimText($this->getString('color_id'));
+        $colors = $this->colorModel->getList();
+
+        if ($colorId === '' || ! is_array($colors) || ! array_key_exists($colorId, $colors)) {
+            return (string) $this->colorModel->getDefaultColor();
+        }
+
+        return $colorId;
+    }
+
+    /**
+     * Read a scalar POST string value.
+     *
+     * @param  string $name
+     * @return string
+     */
+    private function getString(string $name): string
+    {
+        $value = $this->request->getRawValue($name);
+        return is_string($value) ? $value : '';
+    }
+
+    /**
+     * Read a positive integer POST value (0 when missing/invalid).
+     *
+     * @param  string $name
+     * @return int
+     */
+    private function getInt(string $name): int
+    {
+        $value = $this->request->getRawValue($name);
+
+        if (is_int($value)) {
+            return $value;
+        }
+
+        if (is_string($value)) {
+            $value = trim($value);
+            if ($value !== '' && ctype_digit($value)) {
+                return (int) $value;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Read an optional integer POST value.
+     *
+     * Returns null when the field is absent or empty. A non-numeric value is
+     * reported as 0 so callers can treat it as "not the current swimlane".
+     *
+     * @param  string $name
+     * @return int|null
+     */
+    private function getOptionalInt(string $name): ?int
+    {
+        $value = $this->request->getRawValue($name);
+
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        if (is_int($value)) {
+            return $value;
+        }
+
+        if (is_string($value)) {
+            $value = trim($value);
+            if ($value === '') {
+                return null;
+            }
+            if (ctype_digit($value)) {
+                return (int) $value;
+            }
+        }
+
+        return 0;
+    }
+
+    /**
+     * Read the "progress" POST field strictly: an integer between 0 and 100.
+     * Returns null when the value is missing, not an integer, or out of range.
+     *
+     * @return int|null
+     */
+    private function getStrictProgress(): ?int
+    {
+        $value = $this->request->getRawValue('progress');
+
+        if (is_int($value)) {
+            return $value >= 0 && $value <= 100 ? $value : null;
+        }
+
+        if (is_string($value)) {
+            $value = trim($value);
+
+            if ($value === '' || ! ctype_digit($value)) {
+                return null;
+            }
+
+            $progress = (int) $value;
+
+            return $progress >= 0 && $progress <= 100 ? $progress : null;
+        }
+
+        return null;
+    }
+
+    /**
+     * Trim ASCII and common Unicode (NBSP / ideographic) spaces.
+     *
+     * @param  string $value
+     * @return string
+     */
+    private function trimText(string $value): string
+    {
+        $trimmed = preg_replace('/^[\s\x{00A0}\x{3000}]+|[\s\x{00A0}\x{3000}]+$/u', '', $value);
+
+        if ($trimmed === null) {
+            return trim($value);
+        }
+
+        return $trimmed;
+    }
+
+    /**
+     * Character length (UTF-8 aware when mbstring is available).
+     *
+     * @param  string $value
+     * @return int
+     */
+    private function stringLength(string $value): int
+    {
+        if (function_exists('mb_strlen')) {
+            return (int) mb_strlen($value, 'UTF-8');
+        }
+
+        return (int) strlen($value);
+    }
+
+    /**
+     * Cross-driver truthiness for is_active columns.
+     *
+     * @param  mixed $value
+     * @return bool
+     */
+    private function isActiveValue($value): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+
+        if (is_int($value) || is_float($value)) {
+            return $value != 0;
+        }
+
+        if (is_string($value)) {
+            return ! in_array(strtolower(trim($value)), ['', '0', 'f', 'false', 'n', 'no', 'off'], true);
+        }
+
+        return ! empty($value);
+    }
+
+    /**
+     * Send a JSON error payload.
+     *
+     * @param  string $message
+     * @param  int    $status
+     * @param  array  $errors
+     * @return void
+     */
+    private function fail(string $message, int $status = 400, array $errors = []): void
+    {
+        $payload = ['ok' => false, 'message' => $message];
+
+        if (! empty($errors)) {
+            $payload['errors'] = $errors;
+        }
+
+        $this->response->json($payload, $status);
+    }
+
+    /**
+     * Send a validation error payload (400) using the first field error as message.
+     *
+     * @param  array $errors
+     * @return void
+     */
+    private function failValidation(array $errors): void
+    {
+        $first = reset($errors);
+        $message = t('The submitted content is invalid');
+
+        if (is_array($first) && isset($first[0])) {
+            $message = (string) $first[0];
+        } elseif (is_string($first) && $first !== '') {
+            $message = $first;
+        }
+
+        $this->fail($message, 400, $errors);
+    }
+
+    /**
+     * Send a successful JSON payload.
+     *
+     * @param  array $payload
+     * @param  int   $status
+     * @return void
+     */
+    private function respondJson(array $payload, int $status = 200): void
+    {
+        $this->response->json($payload, $status);
+    }
+
+    /**
+     * Best-effort rollback of a freshly created child task (link insert failed).
+     *
+     * @param  int $childId
+     * @return void
+     */
+    private function rollbackChildTask(int $childId): void
+    {
+        try {
+            $removed = $this->taskModel->remove($childId);
+            if (! $removed) {
+                $this->logger->error('LeanKanban: unable to roll back child task #'.$childId);
+            }
+        } catch (\Throwable $e) {
+            $this->logger->error('LeanKanban: rollback of child task #'.$childId.' failed: '.$e->getMessage());
+        }
+    }
+
+    /**
+     * Log an unexpected write failure without exposing internals to the client.
+     *
+     * @param  string     $action
+     * @param  \Throwable $e
+     * @return void
+     */
+    private function logFailure(string $action, \Throwable $e): void
+    {
+        try {
+            $this->logger->error('LeanKanban '.$action.' failed: '.$e->getMessage());
+        } catch (\Throwable $ignored) {
+            // Never let logging break the JSON error response.
+        }
+    }
+}

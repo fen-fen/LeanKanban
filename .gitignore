@@ -1,0 +1,17 @@
+# Editors and operating systems
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*.swp
+*~
+
+# Local configuration, dependencies and logs
+.env
+*.log
+/vendor/
+/node_modules/
+
+# Local packaging output
+/dist/
+*.zip
