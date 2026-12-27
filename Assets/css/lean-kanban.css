@@ -3525,22 +3525,12 @@ button.lk-card-progress:hover {
     font-size: 10.5px;
 }
 
-.lk-card-action--comment {
-    gap: 3px;
-    padding: 0 5px;
-}
-
-/* v1.2: one row of actions even with the added comment button. */
+/* v1.2: keep the card action row compact. */
 .lk-card-actions {
     gap: 1px;
 }
 
 .lk-card-action {
-    gap: 2px;
-    padding: 0 4px;
-}
-
-.lk-card-action--comment {
     gap: 2px;
     padding: 0 4px;
 }
@@ -3560,34 +3550,6 @@ button.lk-card-progress:hover {
 
 .lk-card--child .lk-card-actions {
     gap: 0;
-}
-
-.lk-card-action--comment .fa {
-    font-size: 10.5px;
-}
-
-.lk-card-comment-count {
-    font-size: 10.5px;
-    font-weight: 700;
-    line-height: 1;
-    font-variant-numeric: tabular-nums;
-}
-
-.lk-card-comment {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    height: 26px;
-    padding: 0 5px;
-    color: var(--lk-muted-fg);
-    font-size: 11px;
-    font-weight: 600;
-    line-height: 1;
-    white-space: nowrap;
-}
-
-.lk-card-comment .fa {
-    font-size: 10.5px;
 }
 
 /* Parent strip: kind chip and count removed — tighten the top line. */

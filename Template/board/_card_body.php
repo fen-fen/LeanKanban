@@ -88,7 +88,6 @@ if (! function_exists('lean_kanban_render_card_body')) {
     $lkNbComments = $lkNum($task['nb_comments'] ?? 0);
     $lkTimeSpentValue = number_format((float) ($task['time_spent'] ?? 0), 2, '.', '');
     $lkProgressTitle = e('Edit progress for %s #%d (current: %d%%)', $kindLabel, $taskId, $lkProgress);
-    $lkCommentTitle = e('Add a comment to %s #%d (current: %d comments)', $kindLabel, $taskId, $lkNbComments);
 
     $tags = [];
     if (is_array($task['tags'] ?? null)) {
@@ -249,15 +248,6 @@ if (! function_exists('lean_kanban_render_card_body')) {
                 <button type="button" class="lk-card-action" data-action="unlink-child" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" data-parent-id="<?= $parentId ?>" data-parent-title="<?= $lkE($parentTitle) ?>" aria-label="<?= $lkA('Unlink child card "%s" from its parent card', $title) ?>" title="<?= $lkA('Unlink child card "%s" from its parent card', $title) ?>">
                     <i class="fa fa-chain-broken" aria-hidden="true"></i><span><?= t('Unlink') ?></span>
                 </button>
-            <?php endif; ?>
-            <?php if ($lkCanWrite): ?>
-                <button type="button" class="lk-card-action lk-card-action--comment" data-action="add-comment" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" data-task-kind="<?= $kind ?>" data-comment-count="<?= $lkNbComments ?>" aria-label="<?= $lkE($lkCommentTitle) ?>" title="<?= $lkA('Add comment (current: %d)', $lkNbComments) ?>">
-                    <i class="fa fa-comment-o" aria-hidden="true"></i><span class="lk-card-comment-count"><?= $lkNbComments ?></span>
-                </button>
-            <?php else: ?>
-                <span class="lk-card-comment is-static" data-comment-count="<?= $lkNbComments ?>" title="<?= $lkA('Comments: %d', $lkNbComments) ?>">
-                    <i class="fa fa-comment-o" aria-hidden="true"></i><span class="lk-card-comment-count"><?= $lkNbComments ?></span><span class="lk-sr-only"> <?= t('comments') ?></span>
-                </span>
             <?php endif; ?>
             <?php if ($hasMoveButtons): ?>
                 <span class="lk-move-group" role="group" aria-label="<?= $lkA('Move %s to an adjacent column', $kindLabel) ?>">
