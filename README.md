@@ -2,7 +2,7 @@
 
 [![Kanboard](https://img.shields.io/badge/Kanboard-%E2%89%A51.2.60-244b5a)](https://kanboard.org/)
 [![PHP](https://img.shields.io/badge/PHP-8.1%2B-777bb4)](https://www.php.net/)
-[![Version](https://img.shields.io/badge/version-1.3.3-2f855a)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.0.0-2f855a)](CHANGELOG.md)
 [![License](https://img.shields.io/github/license/fen-fen/LeanKanban)](LICENSE)
 
 **LeanKanban 是一个面向 Kanboard 的精益看板插件。** 它把「大任务 → 父卡片 → 子卡片」的三层工作结构放进一张二维矩阵：**泳道表示大任务，列表示工作阶段，卡片是真正的 Kanboard 任务**。父子卡片用 Kanboard 原生内部关联保存，父卡和子卡可以在同一泳道内各自跨列推进，不需要复制或维护另一套任务数据。
