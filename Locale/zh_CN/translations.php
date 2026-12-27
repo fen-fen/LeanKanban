@@ -194,6 +194,8 @@ return [
     'You can add more comments on the task details page after posting.' => '发布后可继续在任务详情中补充评论。',
     'View task details in a new tab' => '在新标签页查看任务详情',
     'View task details' => '查看任务详情',
+    'Time spent:' => '时间花费：',
+    'hours' => '小时',
 
     // ---------------------------------------------------------------------
     // Archive page — template/board/archive.php
@@ -319,6 +321,9 @@ return [
     'Progress must be an integer between 0 and 100.' => '进度必须是 0 到 100 之间的整数',
     'Failed to update progress. Please try again later.' => '进度更新失败，请稍后重试',
     'Progress updated' => '进度已更新',
+    'Progress updated and comment posted' => '进度已更新，评论已发布',
+    'Failed to update progress and comment. Please try again later.' => '进度与评论更新失败，请稍后重试',
+    'Time spent must be between 0 and 999999.99 hours, with up to 2 decimals.' => '时间花费必须在 0 到 999999.99 小时之间，最多两位小数',
     'Please enter a comment' => '请填写评论内容',
     'Comments cannot exceed 2000 characters.' => '评论内容不能超过 2000 个字符',
     'Failed to post the comment. Please try again later.' => '评论发布失败，请稍后重试',

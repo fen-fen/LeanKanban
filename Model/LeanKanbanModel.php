@@ -1728,7 +1728,7 @@ class LeanKanbanModel extends Base
             $existing = $this->db->table(self::PROGRESS_TABLE)->eq('task_id', $taskId)->findOne();
 
             if (! empty($existing)) {
-                return (bool) $this->db->table(self::PROGRESS_TABLE)
+                $updated = $this->db->table(self::PROGRESS_TABLE)
                     ->eq('task_id', $taskId)
                     ->update([
                         'project_id' => $projectId,
@@ -1736,6 +1736,11 @@ class LeanKanbanModel extends Base
                         'updated_at' => $now,
                         'updated_by' => $userId,
                     ]);
+
+                // MySQL reports 0 affected rows when the new values equal the
+                // stored ones. The row is still present and correct; an UPDATE
+                // error is the only failure case (false, not 0).
+                return $updated !== false;
             }
 
             $inserted = $this->db->table(self::PROGRESS_TABLE)->persist([
@@ -1751,7 +1756,7 @@ class LeanKanbanModel extends Base
             }
 
             // Very unlikely race on the primary key: fall back to an update.
-            return (bool) $this->db->table(self::PROGRESS_TABLE)
+            $updated = $this->db->table(self::PROGRESS_TABLE)
                 ->eq('task_id', $taskId)
                 ->update([
                     'project_id' => $projectId,
@@ -1759,6 +1764,8 @@ class LeanKanbanModel extends Base
                     'updated_at' => $now,
                     'updated_by' => $userId,
                 ]);
+
+            return $updated !== false;
         } catch (\Throwable $e) {
             $this->logger->error('LeanKanban: unable to save progress: '.$e->getMessage());
             return false;
@@ -2472,6 +2479,7 @@ class LeanKanbanModel extends Base
             'nb_subtasks' => (int) ($row['nb_subtasks'] ?? 0),
             'nb_completed_subtasks' => (int) ($row['nb_completed_subtasks'] ?? 0),
             'nb_comments' => $nbComments,
+            'time_spent' => (float) ($row['time_spent'] ?? 0),
             'progress' => (int) ($progressInfo['progress'] ?? 0),
             'progress_custom' => ! empty($progressInfo['progress_custom']),
             'column_id' => (int) ($row['column_id'] ?? 0),

@@ -480,9 +480,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
                         <span class="lk-progress-readout-value" id="lk-progress-preview-value" aria-hidden="true">0%</span>
                         <span class="lk-progress-readout-label"><?= t('Current value') ?></span>
                     </div>
-                    <div class="lk-progress-preview-track" aria-hidden="true">
-                        <span class="lk-progress-preview-fill" id="lk-progress-preview-fill" style="width: 0%"></span>
-                    </div>
                     <input class="lk-progress-range" type="range" id="lk-progress-range" min="0" max="100" step="1" value="0" aria-label="<?= $lkA('Drag to set progress (0–100)') ?>" title="<?= $lkA('Drag to set progress') ?>">
                     <div class="lk-field lk-progress-number-field">
                         <label class="lk-label" for="lk-progress-number"><?= t('Progress value') ?> <span class="lk-required" aria-hidden="true">*</span></label>
@@ -497,6 +494,17 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
                             <button type="button" class="lk-chip-btn" data-progress-preset="<?= $lkPreset ?>" aria-label="<?= $lkA('Set to %d%%', $lkPreset) ?>" title="<?= $lkA('Set to %d%%', $lkPreset) ?>"><?= $lkPreset ?>%</button>
                         <?php endforeach; ?>
                     </div>
+                </div>
+                <div class="lk-field lk-progress-time-spent-field">
+                    <label class="lk-label" for="lk-progress-time-spent"><?= t('Time spent:') ?></label>
+                    <div class="lk-progress-number-wrap">
+                        <input class="lk-input" id="lk-progress-time-spent" name="time_spent" type="number" min="0" max="999999.99" step="0.01" inputmode="decimal" value="0.00" autocomplete="off">
+                        <span class="lk-progress-number-unit" aria-hidden="true"><?= t('hours') ?></span>
+                    </div>
+                </div>
+                <div class="lk-field lk-progress-comment-field">
+                    <label class="lk-label" for="lk-progress-comment"><?= t('Comment content') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
+                    <textarea class="lk-input lk-textarea" id="lk-progress-comment" name="comment" rows="3" maxlength="2000" placeholder="<?= $lkA('Share progress, risks, or where you need help…') ?>"></textarea>
                 </div>
                 <footer class="lk-dialog-foot">
                     <button type="button" class="lk-btn lk-btn--ghost" data-action="close-dialog" aria-label="<?= $lkA('Cancel') ?>" title="<?= $lkA('Cancel') ?>"><?= t('Cancel') ?></button>

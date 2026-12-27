@@ -86,6 +86,7 @@ if (! function_exists('lean_kanban_render_card_body')) {
     $lkProgress = max(0, min(100, (int) ($task['progress'] ?? 0)));
     $lkProgressCustom = ! empty($task['progress_custom']);
     $lkNbComments = $lkNum($task['nb_comments'] ?? 0);
+    $lkTimeSpentValue = number_format((float) ($task['time_spent'] ?? 0), 2, '.', '');
     $lkProgressTitle = e('Edit progress for %s #%d (current: %d%%)', $kindLabel, $taskId, $lkProgress);
     $lkCommentTitle = e('Add a comment to %s #%d (current: %d comments)', $kindLabel, $taskId, $lkNbComments);
 
@@ -145,6 +146,7 @@ if (! function_exists('lean_kanban_render_card_body')) {
              data-progress="<?= $lkProgress ?>"
              data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>"
              data-comment-count="<?= $lkNbComments ?>"
+             data-time-spent="<?= $lkE($lkTimeSpentValue) ?>"
              aria-label="<?= $lkA('%s #%d: %s', $kindLabel, $taskId, $title) ?>">
         <span class="lk-card-rail" aria-hidden="true"></span>
         <div class="lk-card-top">
@@ -228,7 +230,7 @@ if (! function_exists('lean_kanban_render_card_body')) {
             </div>
         <?php endif; ?>
         <?php if ($lkCanWrite): ?>
-            <button type="button" class="lk-card-progress is-editable" data-action="edit-progress" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" data-task-kind="<?= $kind ?>" data-progress="<?= $lkProgress ?>" data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>" aria-label="<?= $lkE($lkProgressTitle) ?>" title="<?= $lkA('Edit progress (current: %d%%)', $lkProgress) ?>">
+            <button type="button" class="lk-card-progress is-editable" data-action="edit-progress" data-task-id="<?= $taskId ?>" data-task-title="<?= $lkE($title) ?>" data-task-kind="<?= $kind ?>" data-progress="<?= $lkProgress ?>" data-progress-custom="<?= $lkProgressCustom ? '1' : '0' ?>" data-task-time-spent="<?= $lkE($lkTimeSpentValue) ?>" aria-label="<?= $lkE($lkProgressTitle) ?>" title="<?= $lkA('Edit progress (current: %d%%)', $lkProgress) ?>">
                 <span class="lk-card-progress-head"><span class="lk-card-progress-label"><?= t('Progress') ?></span><span class="lk-card-progress-value"><?= $lkProgress ?>%</span></span>
                 <span class="lk-card-progress-track" aria-hidden="true"><span class="lk-card-progress-fill" style="width: <?= $lkProgress ?>%"></span></span>
             </button>

@@ -991,12 +991,8 @@
         }
         v = Math.max(0, Math.min(100, v));
         var preview = document.getElementById('lk-progress-preview-value');
-        var fill = document.getElementById('lk-progress-preview-fill');
         if (preview) {
             preview.textContent = v + '%';
-        }
-        if (fill) {
-            fill.style.width = v + '%';
         }
     }
 
@@ -1096,6 +1092,12 @@
         var titleEl = document.getElementById('lk-progress-task-title');
         if (titleEl) {
             titleEl.textContent = (taskId ? '#' + taskId + ' · ' : '') + (title || lkT('(Untitled task)'));
+        }
+        var timeSpentInput = document.getElementById('lk-progress-time-spent');
+        if (timeSpentInput) {
+            var timeSpent = trigger.getAttribute('data-task-time-spent')
+                || (card ? card.getAttribute('data-time-spent') || '' : '');
+            timeSpentInput.value = timeSpent || '0.00';
         }
         setSubmitText(form, lkT('Save progress'));
         setProgressDialogValue(current);
@@ -1385,12 +1387,31 @@
                 }
                 return false;
             }
+            var timeSpentField = form.elements.namedItem('time_spent');
+            if (timeSpentField) {
+                var timeSpentRaw = String(timeSpentField.value == null ? '' : timeSpentField.value).trim();
+                var validTimeSpent = timeSpentRaw === '' || /^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/.test(timeSpentRaw);
+                if (validTimeSpent && timeSpentRaw !== '') {
+                    var timeSpentNumber = Number(timeSpentRaw);
+                    validTimeSpent = isFinite(timeSpentNumber) && timeSpentNumber >= 0 && timeSpentNumber <= 999999.99;
+                }
+                if (!validTimeSpent) {
+                    markInvalid(timeSpentField);
+                    showFormError(form, lkT('Time spent must be between 0 and 999999.99 hours, with up to 2 decimals.'));
+                    try {
+                        timeSpentField.focus();
+                    } catch (timeSpentFocusError) {
+                        /* ignore */
+                    }
+                    return false;
+                }
+            }
         }
-        if (kind === 'comment') {
+        if (kind === 'comment' || kind === 'progress') {
             var commentField = form.elements.namedItem('comment');
             var commentRaw = commentField ? String(commentField.value == null ? '' : commentField.value) : '';
             var commentTrimmed = commentRaw.trim();
-            if (commentTrimmed === '') {
+            if (kind === 'comment' && commentTrimmed === '') {
                 markInvalid(commentField);
                 showFormError(form, lkT('Please enter a comment'));
                 try {

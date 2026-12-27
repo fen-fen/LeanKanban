@@ -901,29 +901,114 @@ class LeanKanbanController extends BaseController
             return;
         }
 
+        $comment = $this->trimText($this->getString('comment'));
+        if ($comment !== '' && $this->stringLength($comment) > 2000) {
+            $this->failValidation(['comment' => [t('Comments cannot exceed 2000 characters.')]]);
+            return;
+        }
+
+        $timeSpentRaw = $this->request->getRawValue('time_spent');
+        $hasTimeSpent = $timeSpentRaw !== null;
+        $timeSpent = 0.0;
+        if ($hasTimeSpent) {
+            $timeSpent = $this->parseTimeSpentValue($timeSpentRaw);
+            if ($timeSpent === null) {
+                $this->failValidation(['time_spent' => [t('Time spent must be between 0 and 999999.99 hours, with up to 2 decimals.')]]);
+                return;
+            }
+        }
+
+        $commentId = 0;
+        $commentCount = 0;
+        $inTransaction = false;
+
         try {
+            // Progress and the optional comment are one user action: either
+            // both are written or neither is.
+            $this->db->startTransaction();
+            $inTransaction = true;
+
             $saved = $this->leanKanbanModel->setTaskProgress(
                 $projectId,
                 $taskId,
                 $progress,
                 (int) $this->userSession->getId()
             );
-        } catch (\Throwable $e) {
-            $this->logFailure('updateProgress', $e);
-            $saved = false;
-        }
 
-        if (! $saved) {
-            $this->fail(t('Failed to update progress. Please try again later.'), 500);
+            if (! $saved) {
+                throw new \RuntimeException('unable to save progress');
+            }
+
+            if ($hasTimeSpent && abs($timeSpent - round((float) ($task['time_spent'] ?? 0), 2)) > 0.00001) {
+                $taskUpdated = $this->taskModificationModel->update([
+                    'id' => $taskId,
+                    'project_id' => $projectId,
+                    'time_spent' => $timeSpent,
+                ]);
+
+                if (! $taskUpdated) {
+                    throw new \RuntimeException('unable to save time spent');
+                }
+            }
+
+            if ($comment !== '') {
+                $commentId = (int) $this->commentModel->create([
+                    'task_id' => $taskId,
+                    'user_id' => (int) $this->userSession->getId(),
+                    'comment' => $comment,
+                    'visibility' => Role::APP_USER,
+                ]);
+
+                if ($commentId <= 0) {
+                    throw new \RuntimeException('unable to create comment');
+                }
+            }
+
+            $this->db->closeTransaction();
+            $inTransaction = false;
+        } catch (\Throwable $e) {
+            if ($inTransaction) {
+                try {
+                    $this->db->cancelTransaction();
+                } catch (\Throwable $ignored) {
+                    // Keep the original write failure as the reported error.
+                }
+            }
+
+            $this->logFailure('updateProgress', $e);
+            $message = $comment !== ''
+                ? t('Failed to update progress and comment. Please try again later.')
+                : t('Failed to update progress. Please try again later.');
+            $this->fail($message, 500);
             return;
         }
 
-        $this->respondJson([
+        if ($commentId > 0) {
+            try {
+                $commentCount = (int) $this->commentModel->count($taskId);
+            } catch (\Throwable $e) {
+                $this->logFailure('updateProgress', $e);
+            }
+        }
+
+        $payload = [
             'ok' => true,
             'task_id' => $taskId,
             'progress' => $progress,
-            'message' => t('Progress updated'),
-        ]);
+            'message' => $comment !== '' ? t('Progress updated and comment posted') : t('Progress updated'),
+        ];
+
+        if ($comment !== '') {
+            $payload['comment_id'] = $commentId;
+            $payload['comment_count'] = $commentCount;
+            $payload['comment_added'] = true;
+        }
+
+        if ($hasTimeSpent) {
+            $payload['time_spent'] = $timeSpent;
+        }
+
+        $this->respondJson($payload);
     }
 
     /**
@@ -1920,6 +2005,39 @@ class LeanKanbanController extends BaseController
         }
 
         return null;
+    }
+
+    /**
+     * Read the optional "time_spent" POST field (hours, 0..999999.99).
+     *
+     * Returns null for an invalid value. The caller distinguishes an omitted
+     * field (keep the stored time) from an empty value (0 hours).
+     *
+     * @param  mixed $value
+     * @return float|null
+     */
+    private function parseTimeSpentValue($value): ?float
+    {
+        if (is_int($value) || is_float($value)) {
+            $number = (float) $value;
+        } elseif (is_string($value)) {
+            $value = trim($value);
+            if ($value === '') {
+                return 0.0;
+            }
+            if (! preg_match('/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/', $value)) {
+                return null;
+            }
+            $number = (float) $value;
+        } else {
+            return null;
+        }
+
+        if (! is_finite($number) || $number < 0 || $number > 999999.99) {
+            return null;
+        }
+
+        return round($number, 2);
     }
 
     /**
