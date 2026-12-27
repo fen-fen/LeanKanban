@@ -18,6 +18,9 @@ try {
 }
 $lkChildren = is_array($lkAnalytics['children'] ?? null) ? $lkAnalytics['children'] : [];
 $lkHasChildren = ($lkAnalytics !== null) && (! empty($lkAnalytics['has_children']) || $lkChildren !== []);
+$lkTip = function (array $lines): string {
+    return $this->helper->getHelper('LeanKanbanHelper')->renderHelpTip($lines);
+};
 
 if (! $lkHasChildren) {
     // ── 无子卡：与核心 task/analytics.php 完全一致 ──────────────────────
@@ -30,7 +33,14 @@ if (! $lkHasChildren) {
     ]) ?>
 
     <div class="page-header">
-        <h2><?= t('Analytics') ?></h2>
+        <div class="lk-title-row">
+            <h2><?= t('Analytics') ?></h2>
+            <?= $lkTip([
+                t('The lead time is the duration between the task creation and the completion.'),
+                t('The cycle time is the duration between the start date and the completion.'),
+                t('If the task is not closed the current time is used instead of the completion date.'),
+            ]) ?>
+        </div>
     </div>
 
     <div class="panel">
@@ -60,13 +70,6 @@ if (! $lkHasChildren) {
         <?php endforeach ?>
     </table>
 
-    <div class="alert alert-info">
-        <ul>
-            <li><?= t('The lead time is the duration between the task creation and the completion.') ?></li>
-            <li><?= t('The cycle time is the duration between the start date and the completion.') ?></li>
-            <li><?= t('If the task is not closed the current time is used instead of the completion date.') ?></li>
-        </ul>
-    </div>
     <?php
     return;
 }
@@ -146,6 +149,15 @@ foreach ($lkColumnRows as $lkColSumRow) {
     $lkAggColSum += (int) $lkColSumRow['agg'];
     $lkSelfColSum += (int) $lkColSumRow['self'];
 }
+
+$lkAnalyticsHelpTip = $lkTip([
+    t('Lead time and cycle time combine the parent card and all child cards from the earliest creation/start to the latest completion (unfinished tasks use the current time); time per column is summed across tasks. The parent-card-only values match the core analytics and are shown alongside for comparison.'),
+    t('%d child cards · Parallel time is counted once in the combined span', $lkChildCount),
+    t('Lead time and cycle time including child cards use the combined span (overlapping time is counted once); the sum of child lead times (%s) and total time in columns (%s) are sums of independent per-card statistics.', $lkChildrenLeadSum > 0 ? (string) $this->dt->duration($lkChildrenLeadSum) : '0', $lkChildrenTimeSpentTotal > 0 ? (string) $this->dt->duration($lkChildrenTimeSpentTotal) : '0'),
+    t('The lead time is the duration between the task creation and the completion.'),
+    t('The cycle time is the duration between the start date and the completion.'),
+    t('If the task is not closed the current time is used instead of the completion date.'),
+]);
 ?>
 <?= $this->render('task/details', [
     'task' => $task,
@@ -162,8 +174,10 @@ foreach ($lkColumnRows as $lkColSumRow) {
     <section class="lk-analytics-hero" aria-label="<?= $lkA('Time statistics including child cards') ?>">
         <div class="lk-analytics-hero-copy">
             <p class="lk-analytics-kicker"><span class="lk-analytics-kicker-icon" aria-hidden="true"><i class="fa fa-sitemap"></i></span><?= t('Including child cards scope') ?></p>
-            <h3 class="lk-analytics-hero-title"><?= t('Combined effort: parent card + %d child cards', $lkChildCount) ?></h3>
-            <p class="lk-analytics-hero-sub"><?= t('Lead time and cycle time combine the parent card and all child cards from the earliest creation/start to the latest completion (unfinished tasks use the current time); time per column is summed across tasks. The parent-card-only values match the core analytics and are shown alongside for comparison.') ?></p>
+            <div class="lk-title-row">
+                <h3 class="lk-analytics-hero-title"><?= t('Combined effort: parent card + %d child cards', $lkChildCount) ?></h3>
+                <?= $lkAnalyticsHelpTip ?>
+            </div>
         </div>
         <div class="lk-analytics-hero-metrics">
             <div class="lk-analytics-metric lk-analytics-metric--lead">
@@ -179,7 +193,6 @@ foreach ($lkColumnRows as $lkColSumRow) {
             <div class="lk-analytics-metric lk-analytics-metric--sum">
                 <span class="lk-analytics-metric-label"><?= t('Sum of child lead times') ?></span>
                 <strong class="lk-analytics-metric-value"><?= $lkE($lkChildrenLeadSum > 0 ? (string) $this->dt->duration($lkChildrenLeadSum) : '0') ?></strong>
-                <span class="lk-analytics-metric-sub"><?= t('%d child cards · Parallel time is counted once in the combined span', $lkChildCount) ?></span>
             </div>
         </div>
     </section>
@@ -187,8 +200,12 @@ foreach ($lkColumnRows as $lkColSumRow) {
     <div class="lk-analytics-grid">
         <section class="lk-analytics-panel lk-analytics-panel--chart" aria-label="<?= $lkA('Time spent in each task column (including child cards)') ?>">
             <div class="lk-analytics-panel-head">
-                <h3 class="lk-analytics-panel-title"><i class="fa fa-bar-chart" aria-hidden="true"></i> <?= t('Time spent in each task column (including child cards)') ?></h3>
-                <p class="lk-analytics-panel-hint"><?= t('Total time spent by the parent card and all child cards in each column.') ?></p>
+                <div class="lk-title-row">
+                    <h3 class="lk-analytics-panel-title"><i class="fa fa-bar-chart" aria-hidden="true"></i> <?= t('Time spent in each task column (including child cards)') ?></h3>
+                    <?= $lkTip([
+                        t('Total time spent by the parent card and all child cards in each column.'),
+                    ]) ?>
+                </div>
             </div>
             <?= $this->app->component('chart-task-time-column', [
                 'metrics' => $lkAggColumns,
@@ -198,8 +215,12 @@ foreach ($lkColumnRows as $lkColSumRow) {
 
         <section class="lk-analytics-panel lk-analytics-panel--table" aria-label="<?= $lkA('Time spent comparison by column') ?>">
             <div class="lk-analytics-panel-head">
-                <h3 class="lk-analytics-panel-title"><i class="fa fa-columns" aria-hidden="true"></i> <?= t('Time spent comparison by column') ?></h3>
-                <p class="lk-analytics-panel-hint"><?= t('Including child cards total vs. parent card only.') ?></p>
+                <div class="lk-title-row">
+                    <h3 class="lk-analytics-panel-title"><i class="fa fa-columns" aria-hidden="true"></i> <?= t('Time spent comparison by column') ?></h3>
+                    <?= $lkTip([
+                        t('Including child cards total vs. parent card only.'),
+                    ]) ?>
+                </div>
             </div>
             <div class="lk-analytics-table-wrap">
                 <table class="lk-analytics-table lk-analytics-column-table">
@@ -236,8 +257,12 @@ foreach ($lkColumnRows as $lkColSumRow) {
 
     <section class="lk-analytics-children" aria-label="<?= $lkA('Child card time details') ?>">
         <div class="lk-analytics-panel-head">
-            <h3 class="lk-analytics-panel-title"><i class="fa fa-list-ul" aria-hidden="true"></i> <?= t('Child card time details') ?> <span class="lk-analytics-count"><?= $lkChildCount ?></span></h3>
-            <p class="lk-analytics-panel-hint"><?= t('Each child card shows its current column, status, lead time, cycle time, total time in columns, and assignee; click a title to open the child task details.') ?></p>
+            <div class="lk-title-row">
+                <h3 class="lk-analytics-panel-title"><i class="fa fa-list-ul" aria-hidden="true"></i> <?= t('Child card time details') ?> <span class="lk-analytics-count"><?= $lkChildCount ?></span></h3>
+                <?= $lkTip([
+                    t('Each child card shows its current column, status, lead time, cycle time, total time in columns, and assignee; click a title to open the child task details.'),
+                ]) ?>
+            </div>
         </div>
         <div class="lk-analytics-table-wrap">
             <table class="lk-analytics-table lk-analytics-children-table">
@@ -294,17 +319,5 @@ foreach ($lkColumnRows as $lkColSumRow) {
                 </tbody>
             </table>
         </div>
-        <p class="lk-analytics-note">
-            <i class="fa fa-info-circle" aria-hidden="true"></i>
-            <?= t('Lead time and cycle time including child cards use the combined span (overlapping time is counted once); the sum of child lead times (%s) and total time in columns (%s) are sums of independent per-card statistics.', $lkChildrenLeadSum > 0 ? (string) $this->dt->duration($lkChildrenLeadSum) : '0', $lkChildrenTimeSpentTotal > 0 ? (string) $this->dt->duration($lkChildrenTimeSpentTotal) : '0') ?>
-        </p>
     </section>
-
-    <div class="alert alert-info lk-analytics-help">
-        <ul>
-            <li><?= t('The lead time is the duration between the task creation and the completion.') ?></li>
-            <li><?= t('The cycle time is the duration between the start date and the completion.') ?></li>
-            <li><?= t('If the task is not closed the current time is used instead of the completion date.') ?></li>
-        </ul>
-    </div>
 </div>

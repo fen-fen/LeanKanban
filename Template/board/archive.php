@@ -28,6 +28,9 @@ $lkE = function ($value): string {
 $lkA = static function (string $message, ...$args) use ($lkE): string {
     return $lkE(e($message, ...$args));
 };
+$lkTip = function (array $lines): string {
+    return $this->helper->getHelper('LeanKanbanHelper')->renderHelpTip($lines);
+};
 $lkI18nJson = $this->helper->getHelper('LeanKanbanHelper')->getClientMessagesJson();
 $lkNum = static function ($value): int {
     return max(0, (int) $value);
@@ -238,8 +241,13 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
     <header class="lk-archive-head">
         <div class="lk-archive-head-copy">
             <p class="lk-archive-kicker"><span class="lk-archive-kicker-mark" aria-hidden="true"></span><?= t('History & archive') ?></p>
-            <h1 class="lk-archive-title"><?= t('Archived big tasks') ?></h1>
-            <p class="lk-archive-sub"><?= t('Archiving means the big task is fully complete. This page shows completed deliverables grouped by parent card → child card instead of stage columns. Each big task can be collapsed or expanded; parent-child links, comments, and ownership stay intact, and project members can restore it to the board at any time.') ?></p>
+            <div class="lk-title-row">
+                <h1 class="lk-archive-title"><?= t('Archived big tasks') ?></h1>
+                <?= $lkTip([
+                    t('Archiving means the big task is fully complete. This page shows completed deliverables grouped by parent card → child card instead of stage columns. Each big task can be collapsed or expanded; parent-child links, comments, and ownership stay intact, and project members can restore it to the board at any time.'),
+                    t('Restoring moves the big task to the end of the board. Cards and links stay the same.'),
+                ]) ?>
+            </div>
         </div>
         <div class="lk-archive-head-actions">
             <?php if ($lkLanes !== []): ?>
@@ -433,9 +441,7 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
                                     </button>
                                 <?php endif; ?>
                             </div>
-                            <?php if ($lkCanWrite): ?>
-                                <p class="lk-archive-restore-hint"><?= t('Restoring moves the big task to the end of the board. Cards and links stay the same.') ?></p>
-                            <?php else: ?>
+                            <?php if (! $lkCanWrite): ?>
                                 <p class="lk-archive-readonly-note"><i class="fa fa-lock" aria-hidden="true"></i> <?= t('Read-only view; this big task cannot be restored') ?></p>
                             <?php endif; ?>
                         </div>
@@ -447,8 +453,12 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
                         <?php else: ?>
                             <div class="lk-archive-done-head">
                                 <div class="lk-archive-done-copy">
-                                    <h3 class="lk-archive-done-title"><i class="fa fa-check-circle" aria-hidden="true"></i> <?= t('Deliverables') ?></h3>
-                                    <p class="lk-archive-done-hint"><?= t('Grouped as parent card → child card. Every task is complete; click a title to view task details.') ?></p>
+                                    <div class="lk-title-row">
+                                        <h3 class="lk-archive-done-title"><i class="fa fa-check-circle" aria-hidden="true"></i> <?= t('Deliverables') ?></h3>
+                                        <?= $lkTip([
+                                            t('Grouped as parent card → child card. Every task is complete; click a title to view task details.'),
+                                        ]) ?>
+                                    </div>
                                 </div>
                                 <span class="lk-archive-done-count"><?= t('%d cards completed', count($lkLaneCards)) ?></span>
                             </div>
@@ -484,12 +494,16 @@ $lkRenderCard = function (array $lkCard, string $lkRole) use ($lkE, $lkA, $lkExc
         <header class="lk-card-archive-head">
             <div class="lk-card-archive-copy">
                 <p class="lk-card-archive-kicker"><span class="lk-card-archive-kicker-mark" aria-hidden="true"></span><?= t('Card archive') ?></p>
-                <h2 class="lk-card-archive-title" id="lk-card-archive-title">
-                    <i class="fa fa-archive" aria-hidden="true"></i>
-                    <?= t('Archived cards') ?>
-                    <span class="lk-card-archive-total"><?= $lkArchivedCardTotal ?></span>
-                </h2>
-                <p class="lk-card-archive-sub"><?= t('Cards archived from active big tasks stay hidden on the board. Restoring a card returns it to its original column; its parent-child links, progress, and comments stay unchanged.') ?></p>
+                <div class="lk-title-row">
+                    <h2 class="lk-card-archive-title" id="lk-card-archive-title">
+                        <i class="fa fa-archive" aria-hidden="true"></i>
+                        <?= t('Archived cards') ?>
+                        <span class="lk-card-archive-total"><?= $lkArchivedCardTotal ?></span>
+                    </h2>
+                    <?= $lkTip([
+                        t('Cards archived from active big tasks stay hidden on the board. Restoring a card returns it to its original column; its parent-child links, progress, and comments stay unchanged.'),
+                    ]) ?>
+                </div>
             </div>
         </header>
 

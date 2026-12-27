@@ -42,6 +42,9 @@ $lkE = function ($value): string {
 $lkA = static function (string $message, ...$args) use ($lkE): string {
     return $lkE(e($message, ...$args));
 };
+$lkTip = function (array $lines): string {
+    return $this->helper->getHelper('LeanKanbanHelper')->renderHelpTip($lines);
+};
 $lkNum = static function ($value): int {
     return max(0, (int) $value);
 };
@@ -269,6 +272,9 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                 <button type="button" class="lk-btn lk-btn--primary lk-btn--sm" data-action="new-lane" aria-label="<?= $lkA('New big task') ?>" title="<?= $lkA('New big task') ?>">
                     <i class="fa fa-plus" aria-hidden="true"></i><span><?= t('New big task') ?></span>
                 </button>
+                <?= $lkTip([
+                    t('Parent cards and child cards move independently: when you drag a parent card, child cards stay in their column and show their parent via a full-width label; dragging a child card back into its parent column nests it again automatically.'),
+                ]) ?>
             <?php endif; ?>
         </div>
     </div>
@@ -666,11 +672,5 @@ $lkRenderCard = function (array $task, string $kind, int $parentId, string $pare
                 </div>
             </div>
         </div>
-        <?php if ($lkCanWrite): ?>
-            <p class="lk-board-tip">
-                <i class="fa fa-lightbulb-o" aria-hidden="true"></i>
-                <span><?= t('Parent cards and child cards move independently: when you drag a parent card, child cards stay in their column and show their parent via a full-width label; dragging a child card back into its parent column nests it again automatically.') ?></span>
-            </p>
-        <?php endif; ?>
     <?php endif; ?>
 </div>

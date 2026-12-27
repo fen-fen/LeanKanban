@@ -45,6 +45,9 @@ $lkE = function ($value): string {
 $lkA = static function (string $message, ...$args) use ($lkE): string {
     return $lkE(e($message, ...$args));
 };
+$lkTip = function (array $lines): string {
+    return $this->helper->getHelper('LeanKanbanHelper')->renderHelpTip($lines);
+};
 $lkNum = static function ($value): int {
     return max(0, (int) $value);
 };
@@ -100,8 +103,12 @@ $lkProgress = $lkParent !== null ? max(0, min(100, (int) ($lkParent['progress'] 
         <?php if ($lkChildren !== []): ?>
             <section class="lk-task-children" aria-label="<?= $lkA('Linked child cards') ?>">
                 <div class="lk-task-children-head">
-                    <h4 class="lk-task-children-title"><i class="fa fa-sitemap" aria-hidden="true"></i> <?= t('Linked child cards') ?> <span class="lk-task-children-count"><?= count($lkChildren) ?></span></h4>
-                    <p class="lk-task-children-hint"><?= t('The cards below are attached to the current card through native internal links. Click a title to open task details; progress can be changed in Lean Kanban.') ?></p>
+                    <div class="lk-title-row">
+                        <h4 class="lk-task-children-title"><i class="fa fa-sitemap" aria-hidden="true"></i> <?= t('Linked child cards') ?> <span class="lk-task-children-count"><?= count($lkChildren) ?></span></h4>
+                        <?= $lkTip([
+                            t('The cards below are attached to the current card through native internal links. Click a title to open task details; progress can be changed in Lean Kanban.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <ul class="lk-task-child-list">
                     <?php foreach ($lkChildren as $lkChild): ?>

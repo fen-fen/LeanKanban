@@ -34,6 +34,9 @@ $lkA = static function (string $message, ...$args) use ($lkE): string {
     return $lkE(e($message, ...$args));
 };
 $lkI18nJson = $this->helper->getHelper('LeanKanbanHelper')->getClientMessagesJson();
+$lkTip = function (array $lines): string {
+    return $this->helper->getHelper('LeanKanbanHelper')->renderHelpTip($lines);
+};
 $lkDefaultColorLabel = '';
 if ($lkDefaultColor !== '' && isset($lkColors[$lkDefaultColor])) {
     $lkDefaultColorLabel = (string) $lkColors[$lkDefaultColor];
@@ -94,7 +97,6 @@ $lkRenderScheduleFields = static function (string $prefix) use ($lkE): string {
             <input class="lk-input" id="<?= $lkE($dueId) ?>" name="date_due" type="datetime-local" step="60" autocomplete="off">
         </div>
     </div>
-    <p class="lk-help lk-schedule-help"><?= t('Leave empty to clear. End time cannot be earlier than start time.') ?></p>
     <?php
     return (string) ob_get_clean();
 };
@@ -239,7 +241,13 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-sitemap" aria-hidden="true"></i> <?= t('Big task') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-lane-dialog-title"><?= t('New big task') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-lane-dialog-title"><?= t('New big task') ?></h2>
+                        <?= $lkTip([
+                            t('A big task is a horizontal swimlane that groups parent and child cards for the same goal.'),
+                            t('1–120 characters; names must be unique within the project.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -248,14 +256,12 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-lane-form" class="lk-form" data-form-kind="lane" method="post" action="<?= $lkE($lkUrl('create_lane')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="swimlane_id" value="">
-                <p class="lk-dialog-lead"><?= t('A big task is a horizontal swimlane that groups parent and child cards for the same goal.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
                 <div class="lk-field">
                     <label class="lk-label" for="lk-lane-name"><?= t('Big task name') ?> <span class="lk-required" aria-hidden="true">*</span></label>
-                    <input class="lk-input" id="lk-lane-name" name="name" type="text" required maxlength="120" placeholder="<?= $lkA('e.g. Payment refactoring') ?>" autocomplete="off" autofocus aria-describedby="lk-lane-name-help">
-                    <p class="lk-help" id="lk-lane-name-help"><?= t('1–120 characters; names must be unique within the project.') ?></p>
+                    <input class="lk-input" id="lk-lane-name" name="name" type="text" required maxlength="120" placeholder="<?= $lkA('e.g. Payment refactoring') ?>" autocomplete="off" autofocus>
                 </div>
                 <div class="lk-field">
                     <label class="lk-label" for="lk-lane-description"><?= t('Description') ?> <span class="lk-optional"><?= t('(optional)') ?></span></label>
@@ -277,7 +283,13 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-object-group" aria-hidden="true"></i> <?= t('Parent card') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-parent-dialog-title"><?= t('New parent card') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-parent-dialog-title"><?= t('New parent card') ?></h2>
+                        <?= $lkTip([
+                            t('A parent card spans the full column width. After creating it, you can add child cards beneath it or drag it to another column.'),
+                            t('Leave empty to clear. End time cannot be earlier than start time.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -286,7 +298,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-parent-form" class="lk-form" data-form-kind="parent" method="post" action="<?= $lkE($lkUrl('create_parent')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="swimlane_id" value="">
-                <p class="lk-dialog-lead"><?= t('A parent card spans the full column width. After creating it, you can add child cards beneath it or drag it to another column.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -343,7 +354,13 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-link" aria-hidden="true"></i> <?= t('Child card') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-child-dialog-title"><?= t('Add child card') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-child-dialog-title"><?= t('Add child card') ?></h2>
+                        <?= $lkTip([
+                            t('The new child card is nested below its parent in the same column; it can then be dragged to any other column independently.'),
+                            t('Leave empty to clear. End time cannot be earlier than start time.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -352,7 +369,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-child-form" class="lk-form" data-form-kind="child" method="post" action="<?= $lkE($lkUrl('create_child')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="parent_task_id" value="">
-                <p class="lk-dialog-lead"><?= t('The new child card is nested below its parent in the same column; it can then be dragged to any other column independently.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -399,7 +415,13 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-pencil" aria-hidden="true"></i> <?= t('Card') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-card-dialog-title"><?= t('Edit card') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-card-dialog-title"><?= t('Edit card') ?></h2>
+                        <?= $lkTip([
+                            t('Change the card title, description, color, tags, start/end time or custom fields. The card stays in its current big task, column and position.'),
+                            t('Leave empty to clear. End time cannot be earlier than start time.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -408,7 +430,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-card-form" class="lk-form" data-form-kind="card" method="post" action="<?= $lkE($lkUrl('update_card')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="task_id" value="">
-                <p class="lk-dialog-lead"><?= t('Change the card title, description, color, tags, start/end time or custom fields. The card stays in its current big task, column and position.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -455,7 +476,13 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-tachometer" aria-hidden="true"></i> <?= t('Card progress') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-progress-dialog-title"><?= t('Edit progress') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-progress-dialog-title"><?= t('Edit progress') ?></h2>
+                        <?= $lkTip([
+                            t('Drag the slider or enter an integer from 0 to 100. Progress only changes when you save it here, or when the card is moved into the Done column (100%%).'),
+                            t('0 means not started and 100 means completed; or choose a quick preset below.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -464,7 +491,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-progress-form" class="lk-form" data-form-kind="progress" method="post" action="<?= $lkE($lkUrl('update_progress')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="task_id" value="">
-                <p class="lk-dialog-lead"><?= t('Drag the slider or enter an integer from 0 to 100. Progress only changes when you save it here, or when the card is moved into the Done column (100%%).') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -484,10 +510,9 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
                     <div class="lk-field lk-progress-number-field">
                         <label class="lk-label" for="lk-progress-number"><?= t('Progress value') ?> <span class="lk-required" aria-hidden="true">*</span></label>
                         <div class="lk-progress-number-wrap">
-                            <input class="lk-input" id="lk-progress-number" name="progress" type="number" min="0" max="100" step="1" required inputmode="numeric" value="0" autocomplete="off" autofocus aria-describedby="lk-progress-number-help">
+                            <input class="lk-input" id="lk-progress-number" name="progress" type="number" min="0" max="100" step="1" required inputmode="numeric" value="0" autocomplete="off" autofocus>
                             <span class="lk-progress-number-unit" aria-hidden="true">%</span>
                         </div>
-                        <p class="lk-help" id="lk-progress-number-help"><?= t('0 means not started and 100 means completed; or choose a quick preset below.') ?></p>
                     </div>
                     <div class="lk-progress-presets" role="group" aria-label="<?= $lkA('Quick progress presets') ?>">
                         <?php foreach ([0, 25, 50, 75, 100] as $lkPreset): ?>
@@ -522,7 +547,14 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <header class="lk-dialog-head">
                 <div class="lk-dialog-heading">
                     <p class="lk-dialog-kicker"><i class="fa fa-comment-o" aria-hidden="true"></i> <?= t('Card comment') ?></p>
-                    <h2 class="lk-dialog-title" id="lk-comment-dialog-title"><?= t('Add comment') ?></h2>
+                    <div class="lk-title-row">
+                        <h2 class="lk-dialog-title" id="lk-comment-dialog-title"><?= t('Add comment') ?></h2>
+                        <?= $lkTip([
+                            t('Comments are added to the task native comment section and also appear on the task details page.'),
+                            t('1–2000 characters; comments show the author and time.'),
+                            t('You can add more comments on the task details page after posting.'),
+                        ]) ?>
+                    </div>
                 </div>
                 <button type="button" class="lk-icon-btn lk-dialog-close" data-action="close-dialog" aria-label="<?= $lkA('Close dialog') ?>" title="<?= $lkA('Close dialog') ?>">
                     <i class="fa fa-times" aria-hidden="true"></i>
@@ -531,7 +563,6 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
             <form id="lk-comment-form" class="lk-form" data-form-kind="comment" method="post" action="<?= $lkE($lkUrl('add_comment')) ?>" novalidate autocomplete="off">
                 <input type="hidden" name="csrf_token" value="<?= $lkE($lkCsrf) ?>">
                 <input type="hidden" name="task_id" value="">
-                <p class="lk-dialog-lead"><?= t('Comments are added to the task native comment section and also appear on the task details page.') ?></p>
                 <div class="lk-form-error" role="alert" hidden>
                     <i class="fa fa-exclamation-triangle" aria-hidden="true"></i><span class="lk-form-error-text"></span>
                 </div>
@@ -545,11 +576,9 @@ $lkRenderMetaFields = static function (string $prefix) use ($lkMetaFields, $lkE)
                 </div>
                 <div class="lk-field">
                     <label class="lk-label" for="lk-comment-text"><?= t('Comment content') ?> <span class="lk-required" aria-hidden="true">*</span></label>
-                    <textarea class="lk-input lk-textarea" id="lk-comment-text" name="comment" rows="4" maxlength="2000" required placeholder="<?= $lkA('Share progress, risks, or where you need help…') ?>" autofocus aria-describedby="lk-comment-help"></textarea>
-                    <p class="lk-help" id="lk-comment-help"><?= t('1–2000 characters; comments show the author and time.') ?></p>
+                    <textarea class="lk-input lk-textarea" id="lk-comment-text" name="comment" rows="4" maxlength="2000" required placeholder="<?= $lkA('Share progress, risks, or where you need help…') ?>" autofocus></textarea>
                 </div>
                 <p class="lk-comment-help-row">
-                    <span><?= t('You can add more comments on the task details page after posting.') ?></span>
                     <a class="lk-comment-detail-link" id="lk-comment-detail-link" href="#" target="_blank" rel="noopener" title="<?= $lkA('View task details in a new tab') ?>" aria-label="<?= $lkA('View task details in a new tab') ?>"><?= t('View task details') ?> <i class="fa fa-external-link" aria-hidden="true"></i></a>
                 </p>
                 <footer class="lk-dialog-foot">
