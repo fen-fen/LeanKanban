@@ -7,9 +7,9 @@
  * - 拖拽结束后用一次性的捕获 click 监听 + 时间窗抑制误触发的 click。
  * - 原生 <dialog> 表单：fetch 提交、中文错误展示、成功后局部刷新。
  * - 局部刷新保存/恢复 .lk-board-scroller 的 scrollLeft。
- * - 页面没有 #lk-app 时：归档页仅初始化「大任务收起/展开」
- *   （localStorage: lk-archive-collapsed:{projectId}）；其它页面直接返回，
- *   不产生任何全局副作用。
+ * - 所有页面初始化「!」悬浮说明；页面没有 #lk-app 时：归档页另初始化
+ *   「大任务收起/展开」（localStorage: lk-archive-collapsed:{projectId}），
+ *   其它页面只保留说明悬浮层，不产生看板交互副作用。
  */
 (function () {
     'use strict';
@@ -34,6 +34,9 @@
     var laneDrag = null;
     var lastDialogTrigger = null;
     var uiMessages = {};
+    var activeHelpTip = null;
+    var helpTipFrame = 0;
+    var helpTipsReady = false;
 
     /* ---------------------------------------------------------------------
      * Small utilities
@@ -92,6 +95,164 @@
             var value = args[index];
             return value === undefined || value === null ? '' : String(value);
         });
+    }
+
+    /* ---------------------------------------------------------------------
+     * Explanatory tips: "!" triggers that reveal their text on hover/focus.
+     * The bubble stays inside the trigger so it is clipped by neither the
+     * board nor an open <dialog>; it is positioned with fixed coordinates.
+     * ------------------------------------------------------------------- */
+    function helpTipElement(target) {
+        return target && target.closest ? target.closest('.lk-tip') : null;
+    }
+
+    function hideHelpTip(tip) {
+        if (!tip) {
+            return;
+        }
+        var bubble = tip.querySelector('.lk-tip-bubble');
+        if (bubble) {
+            bubble.hidden = true;
+        }
+        tip.classList.remove('is-open');
+        tip.setAttribute('aria-expanded', 'false');
+        if (activeHelpTip === tip) {
+            activeHelpTip = null;
+        }
+    }
+
+    function hideActiveHelpTip() {
+        if (activeHelpTip) {
+            hideHelpTip(activeHelpTip);
+        }
+    }
+
+    function positionHelpTip(tip) {
+        if (!tip) {
+            return;
+        }
+        var bubble = tip.querySelector('.lk-tip-bubble');
+        if (!bubble || bubble.hidden) {
+            return;
+        }
+        var rect = tip.getBoundingClientRect();
+        var bubbleRect = bubble.getBoundingClientRect();
+        var edge = 8;
+        var gap = 6;
+        var viewportWidth = document.documentElement.clientWidth || window.innerWidth || 0;
+        var viewportHeight = window.innerHeight || document.documentElement.clientHeight || 0;
+        var width = Math.min(bubbleRect.width, Math.max(0, viewportWidth - edge * 2));
+        var height = bubbleRect.height;
+        var left = rect.left + (rect.width / 2) - (width / 2);
+        left = Math.min(Math.max(left, edge), Math.max(edge, viewportWidth - edge - width));
+        var spaceBelow = viewportHeight - rect.bottom - gap - edge;
+        var spaceAbove = rect.top - gap - edge;
+        var openBelow = spaceBelow >= height || spaceBelow >= spaceAbove;
+        var top = openBelow ? rect.bottom + gap : rect.top - gap - height;
+        if (top < edge) {
+            top = edge;
+        }
+        if (top + height > viewportHeight - edge) {
+            top = Math.max(edge, viewportHeight - edge - height);
+        }
+        bubble.style.left = Math.round(left) + 'px';
+        bubble.style.top = Math.round(top) + 'px';
+        bubble.setAttribute('data-placement', openBelow ? 'below' : 'above');
+    }
+
+    function showHelpTip(tip) {
+        if (!tip) {
+            return;
+        }
+        var bubble = tip.querySelector('.lk-tip-bubble');
+        if (!bubble) {
+            return;
+        }
+        if (activeHelpTip && activeHelpTip !== tip) {
+            hideHelpTip(activeHelpTip);
+        }
+        bubble.hidden = false;
+        tip.classList.add('is-open');
+        tip.setAttribute('aria-expanded', 'true');
+        activeHelpTip = tip;
+        positionHelpTip(tip);
+    }
+
+    function scheduleHelpTipPosition() {
+        if (!activeHelpTip || helpTipFrame) {
+            return;
+        }
+        helpTipFrame = window.requestAnimationFrame(function () {
+            helpTipFrame = 0;
+            if (activeHelpTip) {
+                positionHelpTip(activeHelpTip);
+            }
+        });
+    }
+
+    function initHelpTips() {
+        if (helpTipsReady) {
+            return;
+        }
+        helpTipsReady = true;
+        document.addEventListener('mouseover', function (event) {
+            var target = event.target instanceof Element ? event.target : null;
+            var tip = helpTipElement(target);
+            if (tip) {
+                showHelpTip(tip);
+            }
+        });
+        document.addEventListener('mouseout', function (event) {
+            var target = event.target instanceof Element ? event.target : null;
+            var tip = helpTipElement(target);
+            if (!tip) {
+                return;
+            }
+            var related = event.relatedTarget;
+            if (related && tip.contains(related)) {
+                return;
+            }
+            hideHelpTip(tip);
+        });
+        document.addEventListener('focusin', function (event) {
+            var target = event.target instanceof Element ? event.target : null;
+            var tip = helpTipElement(target);
+            if (tip) {
+                showHelpTip(tip);
+            }
+        });
+        document.addEventListener('focusout', function (event) {
+            var target = event.target instanceof Element ? event.target : null;
+            var tip = helpTipElement(target);
+            if (tip) {
+                hideHelpTip(tip);
+            }
+        });
+        document.addEventListener('click', function (event) {
+            var target = event.target instanceof Element ? event.target : null;
+            var tip = helpTipElement(target);
+            if (tip) {
+                if (activeHelpTip === tip && event.pointerType === 'touch') {
+                    hideHelpTip(tip);
+                    return;
+                }
+                showHelpTip(tip);
+                return;
+            }
+            if (activeHelpTip && (!target || !activeHelpTip.contains(target))) {
+                hideActiveHelpTip();
+            }
+        });
+        document.addEventListener('keydown', function (event) {
+            if ((event.key === 'Escape' || event.key === 'Esc') && activeHelpTip) {
+                event.preventDefault();
+                event.stopPropagation();
+                hideActiveHelpTip();
+            }
+        }, true);
+        window.addEventListener('resize', scheduleHelpTipPosition);
+        window.addEventListener('scroll', scheduleHelpTipPosition, true);
+        document.addEventListener('animationend', scheduleHelpTipPosition, true);
     }
 
     function fieldValue(form, name) {
@@ -391,6 +552,7 @@
             clearFormError(form);
         }
         closeTagPickers(dialog);
+        hideActiveHelpTip();
     }
 
     function openDialog(dialog) {
@@ -3861,6 +4023,7 @@
      * ------------------------------------------------------------------- */
     function boot() {
         loadUIMessages();
+        initHelpTips();
         initArchiveCollapse();
         initArchiveDelete();
 

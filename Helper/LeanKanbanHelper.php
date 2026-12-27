@@ -380,6 +380,49 @@ class LeanKanbanHelper extends Base
     }
 
     /**
+     * Render a small "!" trigger whose explanation is shown on hover/focus.
+     *
+     * The paragraph text is rendered in a hidden bubble next to the icon; the
+     * browser layer (see Assets/js/lean-kanban.js) positions it without
+     * affecting layout. Lines have already been translated by the caller.
+     *
+     * @param  string[] $lines
+     * @return string
+     */
+    public function renderHelpTip(array $lines): string
+    {
+        $clean = [];
+
+        foreach ($lines as $line) {
+            $value = trim((string) $line);
+
+            if ($value !== '') {
+                $clean[] = $value;
+            }
+        }
+
+        if ($clean === []) {
+            return '';
+        }
+
+        $escape = static function ($value): string {
+            return htmlspecialchars((string) $value, ENT_QUOTES, 'UTF-8', false);
+        };
+
+        $html = '<button type="button" class="lk-tip" aria-label="'.$escape(implode(' ', $clean)).'" aria-expanded="false">';
+        $html .= '<i class="fa fa-exclamation-circle" aria-hidden="true"></i>';
+        $html .= '<span class="lk-tip-bubble" role="tooltip" hidden>';
+
+        foreach ($clean as $line) {
+            $html .= '<span class="lk-tip-line">'.$escape($line).'</span>';
+        }
+
+        $html .= '</span></button>';
+
+        return $html;
+    }
+
+    /**
      * All plugin messages for the current locale.
      *
      * Server-rendered copy uses t() directly. The browser layer receives this
